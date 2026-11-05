@@ -16,7 +16,7 @@ Esta é uma API PHP para:
 - consultar emissões e eventos fiscais armazenados;
 - testar certificados digitais.
 
-Existe autenticação opcional por `API_TOKEN`. Se a variável estiver vazia, as rotas permanecem públicas; quando configurada, aceitam `Authorization: Bearer <token>` ou `X-Auth-Token: <token>`. O `index.php` mantém CORS liberado para qualquer origem (`*`).
+Desde 04/11/2026, por decisão do usuário, todas as rotas do emissor são públicas e não exigem token. O `index.php` mantém CORS liberado para qualquer origem (`*`).
 
 ### Tecnologias
 
@@ -69,13 +69,12 @@ DB_NAME="emissor"
 DB_USER="usuario"
 DB_PASS="senha"
 URL_BASE="https://api.exemplo.com/"
-API_TOKEN="um-token-longo-e-aleatorio"
 ```
 
 - O document root deve apontar para a raiz que contém `index.php`.
 - O rewrite do servidor precisa encaminhar as rotas a `index.php`; o `.htaccess` existente atende Apache com `mod_rewrite`.
 - `URL_BASE` é concatenada ao caminho do PDF. Deve terminar com `/` se necessário para formar uma URL válida.
-- `API_TOKEN` vazio desabilita a autenticação. Em produção, configure um valor forte e envie-o como Bearer ou `X-Auth-Token`.
+- `API_TOKEN` não é utilizado nesta versão. Não há autenticação no emissor.
 - O processo PHP precisa escrever em `app/storage/certificados`, `app/storage/logos` e `app/storage/fiscal`.
 - O comando `openssl` precisa estar disponível no `PATH`; `UtilsController::openCertificate()` o executa com `proc_open`.
 - O timezone global é `America/Manaus`.
@@ -307,7 +306,7 @@ Existem duas rotas, conforme a origem do certificado:
 
 As duas verificações são locais. Elas tentam abrir o PFX e ler o certificado X.509, mas **não se comunicam com a SEFAZ**. Portanto, uma resposta `200` não garante que a cadeia será aceita no TLS da SEFAZ, não consulta revogação e não testa os webservices de autorização.
 
-Se `API_TOKEN` estiver preenchido no `.env`, inclua `Authorization: Bearer <token>` ou `X-Auth-Token: <token>` nas chamadas. Sem um token válido, a API responde `401` antes de executar o teste.
+Nenhum token de acesso é exigido para esta chamada.
 
 #### Teste avulso: certificado Base64
 
@@ -335,9 +334,7 @@ Exemplo equivalente com Base64 puro:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/certicate/test" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $API_TOKEN" \
-  -d '{"certificado":"MII...","senha":"senha-do-pfx"}'
+  -H "Content-Type: application/json" \  -d '{"certificado":"MII...","senha":"senha-do-pfx"}'
 ```
 
 Processamento:
@@ -378,9 +375,7 @@ Possíveis respostas de erro:
 Use esta rota quando a empresa já existir no banco. Informe o CNPJ no caminho com os 14 dígitos e sem pontuação; a barra de um CNPJ formatado seria interpretada como separador da URL. A rota não recebe body nem senha: ela procura a empresa, obtém o nome do PFX e a senha já armazenados e abre o arquivo salvo.
 
 ```bash
-curl "$BASE_URL/fiscal/certicate/test/12345678000190" \
-  -H "Authorization: Bearer $API_TOKEN"
-```
+curl "$BASE_URL/fiscal/certicate/test/12345678000190" \```
 
 Processamento:
 
@@ -692,9 +687,7 @@ Pré-requisitos da API:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/nfe/cancel" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $API_TOKEN" \
-  -d '{"cnpj":"12345678000190","chave":"13260712345678000190550010000001231123456780","justificativa":"Cancelamento solicitado por erro no pedido"}'
+  -H "Content-Type: application/json" \  -d '{"cnpj":"12345678000190","chave":"13260712345678000190550010000001231123456780","justificativa":"Cancelamento solicitado por erro no pedido"}'
 ```
 
 Fluxo implementado depois que o controller de evento é alcançado:
@@ -742,7 +735,6 @@ Respostas de erro da API:
 | HTTP | Situação | Formato principal |
 |---:|---|---|
 | `400` | body ausente/JSON inválido | `{"error":"Dados não fornecidos."}` ou erro de JSON |
-| `401` | `API_TOKEN` configurado e credencial ausente/incorreta | `{"error":"Não autorizado."}` |
 | `404` | empresa ou emissão não encontrada | `{"error":"Empresa não encontrada."}` ou `{"error":"Emissão não encontrada."}` |
 | `422` | campo ausente, justificativa curta, tipo diferente de `NFE`, bloqueio atual do validador de emissão ou rejeição da SEFAZ | erro local ou `{"status":"error","message":"Erro ao cancelar: ..."}` |
 | `500` | certificado, comunicação, protocolo, PDF ou persistência falhou | `{"error":"Erro interno ao cancelar a NF-e."}` |
@@ -789,9 +781,7 @@ Pré-requisitos da API:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/nfe/carta" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $API_TOKEN" \
-  -d '{"cnpj":"12345678000190","chave":"13260712345678000190550010000001231123456780","carta":"Corrige-se o peso bruto para 1,40 kg, permanecendo inalterados os demais dados."}'
+  -H "Content-Type: application/json" \  -d '{"cnpj":"12345678000190","chave":"13260712345678000190550010000001231123456780","carta":"Corrige-se o peso bruto para 1,40 kg, permanecendo inalterados os demais dados."}'
 ```
 
 Fluxo implementado depois que o controller de evento é alcançado:
@@ -982,9 +972,7 @@ Pré-requisitos:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/nfce/cancel" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $API_TOKEN" \
-  -d '{"cnpj":"12345678000190","chave":"13260712345678000190650010000001231123456780","justificativa":"Cancelamento por erro de lançamento"}'
+  -H "Content-Type: application/json" \  -d '{"cnpj":"12345678000190","chave":"13260712345678000190650010000001231123456780","justificativa":"Cancelamento por erro de lançamento"}'
 ```
 
 Fluxo implementado:
@@ -1015,7 +1003,6 @@ Respostas de erro:
 | HTTP | Situação | Formato principal |
 |---:|---|---|
 | `400` | JSON inválido | `{"error":"JSON inválido: ..."}` |
-| `401` | token obrigatório ausente/incorreto | `{"error":"Não autorizado."}` |
 | `404` | empresa ou emissão não encontrada | campo `error` |
 | `422` | campo ausente, justificativa curta, chave de outro modelo ou rejeição SEFAZ | erro local ou `{"status":"error","message":"Erro ao cancelar: ..."}` |
 | `500` | falha de certificado, comunicação, protocolo ou banco | `{"error":"Erro interno ao cancelar a NFC-e."}` |
@@ -1167,9 +1154,7 @@ Exemplo com cURL:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/eventos" \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $API_TOKEN" \
-  -d '{"filter":{"chave":"13260712345678000190550010000001231123456780","tipo":"CC"},"limit":20}'
+  -H "Content-Type: application/json" \  -d '{"filter":{"chave":"13260712345678000190550010000001231123456780","tipo":"CC"},"limit":20}'
 ```
 
 Resposta HTTP `200`, ordenada do evento mais recente para o mais antigo:
@@ -1251,7 +1236,7 @@ O XML protocolado da CC-e fica em `emissoes_eventos.xml`, e não na pasta `app/s
 
 Prioridade crítica:
 
-1. A autenticação é opcional e vem desabilitada quando `API_TOKEN` está vazio; com CORS `*`, uma instalação sem token deixa os endpoints expostos.
+1. Em 04/11/2026, o usuário decidiu remover a autenticação: todas as rotas do emissor estão públicas, independentemente de API_TOKEN.
 2. A rota de empresa devolve segredos e o JSON de erro da NFC-e pode devolver CSC.
 3. O contador NFS-e atualiza colunas de NF-e, causando repetição de DPS e corrupção da numeração NF-e.
 4. O ICMS de combustível usa valores fixos de exemplo.
@@ -1295,10 +1280,8 @@ Foram lidos integralmente todos os arquivos de `app/Controllers`, `app/Models` e
 Não foi feita emissão real nem chamada à SEFAZ/NFS-e, para não gerar efeitos fiscais. O banco configurado não pôde ser resolvido a partir deste ambiente; por isso tipos, índices e constraints SQL não foram inventados e estão explicitamente marcados como inferidos.
 
 
-## Autenticação obrigatória
+## Acesso público — 04/11/2026
 
-Configure `API_TOKEN` no emissor e o mesmo valor no backend principal (somente no
-servidor). Não coloque esse segredo no frontend. Sem configuração, o emissor
-responde 503 e recusa a operação; com token ausente/incorreto, responde 401.
-Configure o segredo antes de publicar esta versão. Valide com
-`php tests/api-token.php`, que usa apenas tokens de teste e não emite documentos.
+A exigência de API_TOKEN foi removida por solicitação do usuário. Nenhuma rota do emissor exige Authorization ou X-Auth-Token, inclusive quando uma variável API_TOKEN antiga ainda existe. Validar com `php tests/public-access.php`. O cliente fiscal do MuiraSoft também foi ajustado para não exigir nem enviar token.
+
+Verificados por HTTP local, sem credenciais: estados (27), unidades (24) e origens (9), todos com HTTP 200. A URL local do backend principal foi corrigida para o checkout `/muirasoft/emissor-api/`; não há alteração de URL remota/produção. Nenhum documento fiscal foi emitido ou cancelado.

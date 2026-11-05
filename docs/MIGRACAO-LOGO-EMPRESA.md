@@ -36,7 +36,6 @@ Exemplo resumido de criação:
 ```http
 POST /company/create
 Content-Type: application/json
-Authorization: Bearer <API_TOKEN>
 
 {
   "cnpj": "12.345.678/0001-90",
@@ -56,7 +55,6 @@ Exemplo de substituição:
 ```http
 PUT /company/update/7
 Content-Type: application/json
-Authorization: Bearer <API_TOKEN>
 
 {
   "logo": "data:image/webp;base64,<WEBP_EM_BASE64>"

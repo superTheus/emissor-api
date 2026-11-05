@@ -19,7 +19,6 @@ Este documento descreve as alterações aplicadas depois da análise do commit-b
 | `app/Http/JsonRequest.php` | leitura de JSON com detecção de body inválido |
 | `app/Http/JsonResponse.php` | respostas JSON UTF-8 consistentes |
 | `app/Http/HttpException.php` | erro HTTP de domínio com status/contexto |
-| `app/Http/ApiTokenMiddleware.php` | autenticação opcional por token |
 | `app/Controllers/LookupController.php` | comportamento comum dos catálogos |
 | `app/Models/Concerns/FindsByFilters.php` | filtros SQL com colunas permitidas e valores parametrizados |
 | `app/Services/CompanyLogoStorage.php` | validação, gravação e remoção segura de logos |
@@ -28,25 +27,11 @@ Este documento descreve as alterações aplicadas depois da análise do commit-b
 
 O runtime mínimo passou a ser PHP 8.1. O `composer.lock` deixou de ser ignorado e deve ser versionado para builds reproduzíveis.
 
-## Autenticação opcional
+## Acesso público — atualização em 04/11/2026
 
-Adicione ao `.env`:
+Por solicitação explícita do usuário, a autenticação por API_TOKEN foi removida do emissor. Todas as rotas existentes são públicas, inclusive operações fiscais; não é exigido Bearer nem X-Auth-Token. Variáveis API_TOKEN antigas não bloqueiam o acesso. O middleware foi removido e o cliente fiscal do MuiraSoft não exige nem envia essa credencial.
 
-```dotenv
-API_TOKEN="um-token-longo-e-aleatorio"
-```
-
-Quando `API_TOKEN` estiver vazio ou ausente, o comportamento legado é mantido. Quando configurado, todas as rotas exigem um dos headers:
-
-```http
-Authorization: Bearer um-token-longo-e-aleatorio
-```
-
-ou:
-
-```http
-X-Auth-Token: um-token-longo-e-aleatorio
-```
+Validar com `php tests/public-access.php`: sete cenários usam o roteador real sem acessar o banco ou emitir documentos. As validações de entrada e regras fiscais existentes continuam sendo aplicadas.
 
 Os dados do responsável técnico e o CNPJ padrão autorizado para XML também podem ser sobrescritos por `RESP_TEC_CNPJ`, `RESP_TEC_CONTATO`, `RESP_TEC_EMAIL`, `RESP_TEC_TELEFONE`, `RESP_TEC_ID_CSRT` e `AUTXML_CNPJ_PADRAO`.
 
@@ -175,7 +160,7 @@ Não foram executadas chamadas reais à SEFAZ ou NFS-e. O banco configurado cont
 
 ## Pendências que exigem decisão de arquitetura
 
-1. Tornar `API_TOKEN` obrigatório em produção e definir rotação/escopo de credenciais.
+1. Respeitar a decisão de 04/11/2026: o emissor está público, sem API_TOKEN obrigatório. Reintrodução de autenticação exige nova decisão do usuário.
 2. Reservar numeração fiscal com transação/lock ou serviço próprio. A correção atual não elimina corrida entre requisições simultâneas.
 3. Fixar versões estáveis dos SDKs fiscais que ainda usam `dev-master`.
 4. Criar migrations do schema e constraints de unicidade por empresa/modelo/ambiente/série/número.

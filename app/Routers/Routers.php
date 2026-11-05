@@ -19,7 +19,6 @@ use App\Controllers\OrigemController;
 use App\Controllers\SituacaoTributariaController;
 use App\Controllers\UnidadesController;
 use App\Controllers\UtilsController;
-use App\Http\ApiTokenMiddleware;
 use App\Http\JsonRequest;
 use App\Http\JsonResponse;
 use Bramus\Router\Router;
@@ -36,9 +35,6 @@ final class Routers
 
     $router->before('GET', '/.*', static function (): void {
       header('X-Powered-By: bramus/router');
-    });
-    $router->before('GET|POST|PUT|PATCH|DELETE', '/.*', static function (): void {
-      ApiTokenMiddleware::handle();
     });
 
     $router->get('/', static fn() => JsonResponse::send(['message' => 'Emissor API']));

@@ -19,7 +19,7 @@ precedence: MELHORIAS-LEGADO.md overrides changed behavior in this pre-refactor 
 ## 0. Regras de interpretação
 
 1. O código e `docs/MELHORIAS-LEGADO.md` são as fontes vigentes; este arquivo preserva o mapa profundo do snapshot anterior à refatoração.
-2. Autenticação opcional por `API_TOKEN` existe no código vigente; não há escopos de autorização, rate limit, migrations ou OpenAPI.
+2. Em 04/11/2026, o usuário solicitou remoção da autenticação: todas as rotas do emissor são públicas. API_TOKEN não é exigido nem validado. Não reintroduzir a exigência sem nova decisão do usuário.
 3. Não emita/cancele documento real para testar; há efeito fiscal externo.
 4. Respostas nem sempre são JSON válido: há closures/erros em texto e Models imprimem erros PDO.
 5. Preserve URLs grafadas no código, inclusive `/fiscal/certicate`.
@@ -40,9 +40,9 @@ cors:
   origin: '*'
   methods: [GET, POST, PATCH, PUT, DELETE, OPTIONS]
 authentication:
-  mode: optional shared API token
-  disabled_when: API_TOKEN empty
-  accepted_headers: [Authorization Bearer, X-Auth-Token]
+  mode: public
+  token_required: false
+  updated_on: 2026-11-04
 storage:
   certificates: app/storage/certificados
   company_logos: app/storage/logos
@@ -765,7 +765,7 @@ common_limitations:
   - testes locais; não chamam a SEFAZ
   - não garantem aceitação da cadeia no TLS da SEFAZ
   - não consultam revogação nem status dos webservices
-auth: se API_TOKEN configurado, Bearer ou X-Auth-Token obrigatório; falha retorna 401 antes do controller
+auth: público, sem token, conforme decisão do usuário em 04/11/2026
 public_path_typo: certicate é o path real por compatibilidade
 ```
 
@@ -980,7 +980,7 @@ common:
 
 | ID | Severidade | Local | Comportamento/impacto |
 |---|---|---|---|
-| SEC-001 | crítica | entrypoint/router | auth opcional/desabilitada com `API_TOKEN` vazio + CORS `*` |
+| SEC-001 | crítica | entrypoint/router | API pública por decisão explícita do usuário em 04/11/2026; não há autenticação |
 | SEC-002 | crítica | erro NFC-e | CSC pode ir na resposta |
 | NUM-001 | crítica | `NotaServicoController::atualizaNumero` | lê NFSe, grava incremento em NFe; NFSe repete |
 | NUM-002 | crítica | todos os contadores | sem transação/lock; corrida duplica número |
