@@ -3,6 +3,7 @@
 namespace App\Controllers\Fiscal\Concerns;
 
 use App\Http\JsonResponse;
+use App\Services\EmissionTracker;
 use NFePHP\NFe\Common\Standardize;
 
 trait HandlesSefazAuthorizationResponse
@@ -38,6 +39,8 @@ trait HandlesSefazAuthorizationResponse
         $reason = isset($response->xMotivo)
           ? (string) $response->xMotivo
           : 'Motivo não informado pela SEFAZ.';
+
+        $this->registrarRejeicao($status, $reason);
 
         JsonResponse::send([
           'codigo' => $status,
@@ -107,6 +110,25 @@ trait HandlesSefazAuthorizationResponse
       $result = $protocol->infProt ?? $protocol;
       $this->analisaRetorno($result);
     }
+  }
+
+  /** Grava a rejeição para o painel e dispara o webhook *_REJEITADA. */
+  private function registrarRejeicao(int $status, string $reason): void
+  {
+    $company = $this->company ?? null;
+    if (!is_object($company) || !method_exists($company, 'getCnpj')) {
+      return;
+    }
+
+    $tipo = $this instanceof \App\Controllers\CupomFiscalController ? 'NFCE' : 'NFE';
+    EmissionTracker::rejected(
+      $tipo,
+      (string) $company->getCnpj(),
+      $this->numero ?? null,
+      $this->serie ?? null,
+      $status,
+      $reason
+    );
   }
 
   abstract protected function processarEmissao($response);

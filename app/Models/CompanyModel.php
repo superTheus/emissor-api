@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Auth\AuthContext;
 use App\Models\Concerns\FindsByFilters;
 use stdClass;
 
@@ -67,10 +68,16 @@ class CompanyModel extends Connection
   private function getById()
   {
     $sql = "SELECT * FROM {$this->table} WHERE id = :id";
+    if (AuthContext::isScoped()) {
+      $sql .= ' AND conta_id = :conta_id';
+    }
 
     try {
       $stmt = $this->conn->prepare($sql);
       $stmt->bindParam(':id', $this->id);
+      if (AuthContext::isScoped()) {
+        $stmt->bindValue(':conta_id', AuthContext::accountId(), \PDO::PARAM_INT);
+      }
       $stmt->execute();
 
       $company = $stmt->fetch(\PDO::FETCH_ASSOC);
@@ -176,6 +183,15 @@ class CompanyModel extends Connection
     return $this->findByFilters($filter, $limit);
   }
 
+  protected function scopeConditions(): array
+  {
+    if (!AuthContext::isScoped()) {
+      return [];
+    }
+
+    return [['sql' => 'conta_id = :__conta_id', 'params' => [':__conta_id' => AuthContext::accountId()]]];
+  }
+
   protected function filterableColumns(): array
   {
     return [
@@ -206,14 +222,14 @@ class CompanyModel extends Connection
     $logoPlaceholder = $logoColumnAvailable ? ', :logo' : '';
 
     $sql = "INSERT INTO {$this->table} (
-      tpamb, cnpj, razao_social, nome_fantasia, telefone, email, cep, logradouro, numero,
+      conta_id, tpamb, cnpj, razao_social, nome_fantasia, telefone, email, cep, logradouro, numero,
       bairro, cidade, uf, cnae, inscricao_municipal, atividade{$logoColumn}, certificado, senha, csc, csc_id, serie_nfce, numero_nfce,
       serie_nfe, numero_nfe, codigo_municipio, codigo_uf, situacao_tributaria, inscricao_estadual,
       csc_homologacao, csc_id_homologacao, serie_nfce_homologacao, numero_nfce_homologacao, serie_nfe_homologacao,
       numero_nfe_homologacao, crt, serie_nfse, numero_nfse, serie_nfse_homologacao, numero_nfse_homologacao
     )
     VALUES (
-      :tpamb, :cnpj, :razao_social, :nome_fantasia, :telefone, :email, :cep, :logradouro, :numero,
+      :conta_id, :tpamb, :cnpj, :razao_social, :nome_fantasia, :telefone, :email, :cep, :logradouro, :numero,
       :bairro, :cidade, :uf, :cnae, :inscricao_municipal, :atividade{$logoPlaceholder}, :certificado, :senha, :csc, :csc_id, :serie_nfce, :numero_nfce,
       :serie_nfe, :numero_nfe, :codigo_municipio, :codigo_uf, :situacao_tributaria, :inscricao_estadual,
       :csc_homologacao, :csc_id_homologacao, :serie_nfce_homologacao, :numero_nfce_homologacao, :serie_nfe_homologacao,
@@ -224,6 +240,7 @@ class CompanyModel extends Connection
 
     try {
       $stmt = $this->conn->prepare($sql);
+      $stmt->bindValue(':conta_id', AuthContext::accountId(), AuthContext::isScoped() ? \PDO::PARAM_INT : \PDO::PARAM_NULL);
       $stmt->bindParam(':tpamb', $data['tpamb']);
       $stmt->bindParam(':cnpj', $cnpj);
       $stmt->bindParam(':razao_social', $data['razao_social']);
@@ -476,7 +493,7 @@ class CompanyModel extends Connection
     $folderPath = dirname(__DIR__, 2) . "/app/storage/certificados";
     $certificadoPath = $folderPath . "/" . $this->getCertificado();
 
-    if (file_exists($certificadoPath)) {
+    if ($this->getCertificado() && is_file($certificadoPath)) {
       $certificado = file_get_contents($certificadoPath);
       $certs = \App\Controllers\UtilsController::openCertificate($certificado, $this->getSenha());
 
@@ -1019,9 +1036,13 @@ class CompanyModel extends Connection
   /**
    * Get the value of tpamb
    */
+  /**
+   * Ambiente efetivo da SEFAZ. Com chave de API, o prefixo da chave
+   * (ms_test_ / ms_live_) prevalece sobre o ambiente padrão da empresa.
+   */
   public function getTpamb()
   {
-    return $this->tpamb;
+    return AuthContext::tpambOverride() ?? $this->tpamb;
   }
 
   /**

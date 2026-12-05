@@ -35,6 +35,10 @@ Validar com `php tests/public-access.php`: sete cenários usam o roteador real s
 
 Os dados do responsável técnico e o CNPJ padrão autorizado para XML também podem ser sobrescritos por `RESP_TEC_CNPJ`, `RESP_TEC_CONTATO`, `RESP_TEC_EMAIL`, `RESP_TEC_TELEFONE`, `RESP_TEC_ID_CSRT` e `AUTXML_CNPJ_PADRAO`.
 
+## Contas, chaves de API e webhooks — 04/12/2026
+
+Substitui a seção anterior. As rotas `/company/*` e `/fiscal/*` passam a aceitar e, com `API_AUTH_MODE=required` (padrão), exigir chave de API, sessão do painel ou `ADMIN_API_TOKEN`. Os Models filtram os dados pela conta. Webhooks notificam autorizações, rejeições, cancelamentos e CC-e. Ver [`CONTAS-CHAVES-WEBHOOKS.md`](CONTAS-CHAVES-WEBHOOKS.md) e validar com `php tests/api-auth.php`.
+
 ## Mudanças nos contratos HTTP
 
 - Respostas informativas e 404 agora são objetos JSON.

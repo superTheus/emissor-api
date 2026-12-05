@@ -10,12 +10,17 @@ class Connection
   private ?PDO $connection = null;
   private static bool $environmentLoaded = false;
 
-  public function openConnection(): PDO
+  public static function loadEnvironment(): void
   {
     if (!self::$environmentLoaded) {
       Dotenv::createImmutable(dirname(__DIR__, 2))->safeLoad();
       self::$environmentLoaded = true;
     }
+  }
+
+  public function openConnection(): PDO
+  {
+    self::loadEnvironment();
 
     $config = [];
     foreach (['DB_SERVER', 'DB_NAME', 'DB_USER', 'DB_PASS'] as $variable) {

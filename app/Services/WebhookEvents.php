@@ -1,0 +1,13 @@
+<?php
+
+namespace App\Services;
+
+final class WebhookEvents
+{
+  public const ALL = [
+    'NFE_AUTORIZADA', 'NFE_REJEITADA', 'NFE_CANCELADA', 'NFE_CARTA_CORRECAO',
+    'NFCE_AUTORIZADA', 'NFCE_REJEITADA', 'NFCE_CANCELADA',
+    'NFSE_AUTORIZADA', 'NFSE_REJEITADA',
+    'CERTIFICADO_VENCENDO', 'CERTIFICADO_VENCIDO',
+  ];
+}

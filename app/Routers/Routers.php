@@ -2,6 +2,10 @@
 
 namespace App\Routers;
 
+use App\Auth\Authenticator;
+use App\Controllers\AccountController;
+use App\Controllers\ApiKeyController;
+use App\Controllers\AuthController;
 use App\Controllers\CestController;
 use App\Controllers\CfopController;
 use App\Controllers\CompanyController;
@@ -16,9 +20,11 @@ use App\Controllers\IbptController;
 use App\Controllers\MunicipiosController;
 use App\Controllers\NcmController;
 use App\Controllers\OrigemController;
+use App\Controllers\PanelController;
 use App\Controllers\SituacaoTributariaController;
 use App\Controllers\UnidadesController;
 use App\Controllers\UtilsController;
+use App\Controllers\WebhookController;
 use App\Http\JsonRequest;
 use App\Http\JsonResponse;
 use Bramus\Router\Router;
@@ -36,6 +42,15 @@ final class Routers
     $router->before('GET', '/.*', static function (): void {
       header('X-Powered-By: bramus/router');
     });
+
+    // Autenticação: rotas fiscais e de empresa aceitam chave de API, sessão ou token admin.
+    $router->before('GET|POST|PUT|PATCH|DELETE', '/company/.+', [Authenticator::class, 'requireApiAccess']);
+    $router->before('GET|POST|PUT|PATCH|DELETE', '/fiscal/.+', [Authenticator::class, 'requireApiAccess']);
+    // Painel: exige sessão de usuário.
+    $router->before('GET|POST|PUT|PATCH|DELETE', '/auth/(me|logout)', [Authenticator::class, 'requireSession']);
+    $router->before('GET|POST|PUT|PATCH|DELETE', '/(account|api-keys|webhooks|panel)(/.*)?', [Authenticator::class, 'requireSession']);
+
+    self::mountPanel($router);
 
     $router->get('/', static fn() => JsonResponse::send(['message' => 'Emissor API']));
     $router->post('/', static fn() => JsonResponse::send(['message' => 'Emissor API']));
@@ -183,6 +198,34 @@ final class Routers
     });
 
     $router->run($callback);
+  }
+
+  private static function mountPanel(Router $router): void
+  {
+    $router->mount('/auth', static function () use ($router): void {
+      $router->post('/register', static fn() => (new AuthController())->register(self::requestData()));
+      $router->post('/login', static fn() => (new AuthController())->login(self::requestData()));
+      $router->post('/forgot-password', static fn() => (new AuthController())->forgotPassword(self::requestData()));
+      $router->post('/reset-password', static fn() => (new AuthController())->resetPassword(self::requestData()));
+      $router->get('/me', static fn() => (new AuthController())->me());
+      $router->post('/logout', static fn() => (new AuthController())->logout());
+    });
+
+    $router->put('/account', static fn() => (new AccountController())->update(self::requestData()));
+    $router->put('/account/password', static fn() => (new AccountController())->changePassword(self::requestData()));
+
+    $router->get('/api-keys', static fn() => (new ApiKeyController())->list());
+    $router->post('/api-keys', static fn() => (new ApiKeyController())->create(self::requestData()));
+    $router->delete('/api-keys/(\d+)', static fn($id) => (new ApiKeyController())->revoke($id));
+
+    $router->get('/webhooks', static fn() => (new WebhookController())->list());
+    $router->post('/webhooks', static fn() => (new WebhookController())->create(self::requestData()));
+    $router->put('/webhooks/(\d+)', static fn($id) => (new WebhookController())->update($id, self::requestData()));
+    $router->delete('/webhooks/(\d+)', static fn($id) => (new WebhookController())->delete($id));
+    $router->get('/webhooks/(\d+)/deliveries', static fn($id) => (new WebhookController())->deliveries($id));
+    $router->post('/webhooks/(\d+)/test', static fn($id) => (new WebhookController())->test($id));
+
+    $router->get('/panel/emissions', static fn() => (new PanelController())->emissions($_GET));
   }
 
   private static function requestData(): array

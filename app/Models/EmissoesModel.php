@@ -2,8 +2,10 @@
 
 namespace App\Models;
 
+use App\Auth\AuthContext;
 use App\Controllers\UtilsController;
 use App\Models\Concerns\FindsByFilters;
+use App\Services\EmissionTracker;
 use stdClass;
 
 class EmissoesModel extends Connection
@@ -35,10 +37,16 @@ class EmissoesModel extends Connection
   private function getById()
   {
     $sql = "SELECT * FROM {$this->table} WHERE chave = :chave";
+    if (AuthContext::isScoped()) {
+      $sql .= ' AND conta_id = :conta_id';
+    }
 
     try {
       $stmt = $this->conn->prepare($sql);
       $stmt->bindParam(':chave', $this->chave);
+      if (AuthContext::isScoped()) {
+        $stmt->bindValue(':conta_id', AuthContext::accountId(), \PDO::PARAM_INT);
+      }
       $stmt->execute();
 
       $emissao = $stmt->fetch(\PDO::FETCH_ASSOC);
@@ -86,13 +94,28 @@ class EmissoesModel extends Connection
 
   protected function filterableColumns(): array
   {
-    return ['chave', 'numero', 'serie', 'empresa', 'tipo', 'protocolo'];
+    return ['chave', 'numero', 'serie', 'empresa', 'tipo', 'protocolo', 'status'];
+  }
+
+  protected function scopeConditions(): array
+  {
+    if (!AuthContext::isScoped()) {
+      return [];
+    }
+
+    return [
+      ['sql' => 'conta_id = :__conta_id', 'params' => [':__conta_id' => AuthContext::accountId()]],
+      ['sql' => 'ambiente = :__ambiente', 'params' => [':__ambiente' => AuthContext::environment()]],
+    ];
   }
 
   public function create()
   {
-    $sql = "INSERT INTO {$this->table} (chave, numero, serie, empresa, xml, pdf, tipo, protocolo) 
-            VALUES (:chave, :numero, :serie, :empresa, :xml, :pdf, :tipo, :protocolo)";
+    $sql = "INSERT INTO {$this->table} (chave, numero, serie, empresa, xml, pdf, tipo, protocolo, conta_id, ambiente, status, valor, destinatario, created_at)
+            VALUES (:chave, :numero, :serie, :empresa, :xml, :pdf, :tipo, :protocolo, :conta_id, :ambiente, 'autorizada', :valor, :destinatario, :created_at)";
+
+    $owner = EmissionTracker::ownership((string) $this->empresa);
+    $summary = EmissionTracker::summaryFromXml($this->xml);
 
     try {
       $stmt = $this->conn->prepare($sql);
@@ -104,10 +127,28 @@ class EmissoesModel extends Connection
       $stmt->bindParam(':pdf', $this->pdf);
       $stmt->bindParam(':tipo', $this->tipo);
       $stmt->bindParam(':protocolo', $this->protocolo);
+      $stmt->bindValue(':conta_id', $owner['conta_id'], $owner['conta_id'] === null ? \PDO::PARAM_NULL : \PDO::PARAM_INT);
+      $stmt->bindValue(':ambiente', $owner['ambiente']);
+      $stmt->bindValue(':valor', $summary['valor']);
+      $stmt->bindValue(':destinatario', $summary['destinatario']);
+      $stmt->bindValue(':created_at', date('Y-m-d H:i:s'));
       $stmt->execute();
     } catch (\PDOException $e) {
       throw new \RuntimeException('Erro ao salvar a emissão.', 0, $e);
     }
+
+    EmissionTracker::authorized([
+      'conta_id' => $owner['conta_id'],
+      'ambiente' => $owner['ambiente'],
+      'tipo' => $this->tipo,
+      'empresa' => $this->empresa,
+      'chave' => $this->chave,
+      'numero' => $this->numero,
+      'serie' => $this->serie,
+      'protocolo' => $this->protocolo,
+      'valor' => $summary['valor'],
+      'destinatario' => $summary['destinatario'],
+    ]);
   }
 
   public function update($data = null)

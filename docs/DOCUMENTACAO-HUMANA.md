@@ -74,7 +74,7 @@ URL_BASE="https://api.exemplo.com/"
 - O document root deve apontar para a raiz que contém `index.php`.
 - O rewrite do servidor precisa encaminhar as rotas a `index.php`; o `.htaccess` existente atende Apache com `mod_rewrite`.
 - `URL_BASE` é concatenada ao caminho do PDF. Deve terminar com `/` se necessário para formar uma URL válida.
-- `API_TOKEN` não é utilizado nesta versão. Não há autenticação no emissor.
+- `API_TOKEN` não é utilizado. A autenticação por conta, chave de API (`API_AUTH_MODE`, `ADMIN_API_TOKEN`) e webhooks está descrita em [`CONTAS-CHAVES-WEBHOOKS.md`](CONTAS-CHAVES-WEBHOOKS.md).
 - O processo PHP precisa escrever em `app/storage/certificados`, `app/storage/logos` e `app/storage/fiscal`.
 - O comando `openssl` precisa estar disponível no `PATH`; `UtilsController::openCertificate()` o executa com `proc_open`.
 - O timezone global é `America/Manaus`.
@@ -334,7 +334,8 @@ Exemplo equivalente com Base64 puro:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/certicate/test" \
-  -H "Content-Type: application/json" \  -d '{"certificado":"MII...","senha":"senha-do-pfx"}'
+  -H "Content-Type: application/json" \
+  -d '{"certificado":"MII...","senha":"senha-do-pfx"}'
 ```
 
 Processamento:
@@ -375,7 +376,8 @@ Possíveis respostas de erro:
 Use esta rota quando a empresa já existir no banco. Informe o CNPJ no caminho com os 14 dígitos e sem pontuação; a barra de um CNPJ formatado seria interpretada como separador da URL. A rota não recebe body nem senha: ela procura a empresa, obtém o nome do PFX e a senha já armazenados e abre o arquivo salvo.
 
 ```bash
-curl "$BASE_URL/fiscal/certicate/test/12345678000190" \```
+curl "$BASE_URL/fiscal/certicate/test/12345678000190" \
+```
 
 Processamento:
 
@@ -687,7 +689,8 @@ Pré-requisitos da API:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/nfe/cancel" \
-  -H "Content-Type: application/json" \  -d '{"cnpj":"12345678000190","chave":"13260712345678000190550010000001231123456780","justificativa":"Cancelamento solicitado por erro no pedido"}'
+  -H "Content-Type: application/json" \
+  -d '{"cnpj":"12345678000190","chave":"13260712345678000190550010000001231123456780","justificativa":"Cancelamento solicitado por erro no pedido"}'
 ```
 
 Fluxo implementado depois que o controller de evento é alcançado:
@@ -781,7 +784,8 @@ Pré-requisitos da API:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/nfe/carta" \
-  -H "Content-Type: application/json" \  -d '{"cnpj":"12345678000190","chave":"13260712345678000190550010000001231123456780","carta":"Corrige-se o peso bruto para 1,40 kg, permanecendo inalterados os demais dados."}'
+  -H "Content-Type: application/json" \
+  -d '{"cnpj":"12345678000190","chave":"13260712345678000190550010000001231123456780","carta":"Corrige-se o peso bruto para 1,40 kg, permanecendo inalterados os demais dados."}'
 ```
 
 Fluxo implementado depois que o controller de evento é alcançado:
@@ -972,7 +976,8 @@ Pré-requisitos:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/nfce/cancel" \
-  -H "Content-Type: application/json" \  -d '{"cnpj":"12345678000190","chave":"13260712345678000190650010000001231123456780","justificativa":"Cancelamento por erro de lançamento"}'
+  -H "Content-Type: application/json" \
+  -d '{"cnpj":"12345678000190","chave":"13260712345678000190650010000001231123456780","justificativa":"Cancelamento por erro de lançamento"}'
 ```
 
 Fluxo implementado:
@@ -1154,7 +1159,8 @@ Exemplo com cURL:
 
 ```bash
 curl -X POST "$BASE_URL/fiscal/eventos" \
-  -H "Content-Type: application/json" \  -d '{"filter":{"chave":"13260712345678000190550010000001231123456780","tipo":"CC"},"limit":20}'
+  -H "Content-Type: application/json" \
+  -d '{"filter":{"chave":"13260712345678000190550010000001231123456780","tipo":"CC"},"limit":20}'
 ```
 
 Resposta HTTP `200`, ordenada do evento mais recente para o mais antigo:
@@ -1285,3 +1291,7 @@ Não foi feita emissão real nem chamada à SEFAZ/NFS-e, para não gerar efeitos
 A exigência de API_TOKEN foi removida por solicitação do usuário. Nenhuma rota do emissor exige Authorization ou X-Auth-Token, inclusive quando uma variável API_TOKEN antiga ainda existe. Validar com `php tests/public-access.php`. O cliente fiscal do MuiraSoft também foi ajustado para não exigir nem enviar token.
 
 Verificados por HTTP local, sem credenciais: estados (27), unidades (24) e origens (9), todos com HTTP 200. A URL local do backend principal foi corrigida para o checkout `/muirasoft/emissor-api/`; não há alteração de URL remota/produção. Nenhum documento fiscal foi emitido ou cancelado.
+
+## Contas, chaves de API e webhooks — 04/12/2026
+
+O acesso público acima foi substituído. Agora há contas de clientes, chaves de API (`ms_test_`/`ms_live_`), escopo dos dados por conta e webhooks. Com `API_AUTH_MODE=optional`, quem chama sem credencial continua funcionando. Detalhes, rotas novas e migração em [`CONTAS-CHAVES-WEBHOOKS.md`](CONTAS-CHAVES-WEBHOOKS.md).

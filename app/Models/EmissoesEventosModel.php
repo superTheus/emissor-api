@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
+use App\Auth\AuthContext;
 use App\Models\Concerns\FindsByFilters;
+use App\Services\EmissionTracker;
 use stdClass;
 
 class EmissoesEventosModel extends Connection
@@ -73,6 +75,18 @@ class EmissoesEventosModel extends Connection
     return ['id', 'chave', 'tipo', 'protocolo'];
   }
 
+  protected function scopeConditions(): array
+  {
+    if (!AuthContext::isScoped()) {
+      return [];
+    }
+
+    return [[
+      'sql' => 'chave IN (SELECT chave FROM emissoes WHERE conta_id = :__conta_id)',
+      'params' => [':__conta_id' => AuthContext::accountId()],
+    ]];
+  }
+
   protected function defaultOrderBy(): ?array
   {
     return ['id', 'DESC'];
@@ -93,6 +107,12 @@ class EmissoesEventosModel extends Connection
       $stmt->execute();
     } catch (\PDOException $e) {
       throw new \RuntimeException('Erro ao salvar o evento fiscal.', 0, $e);
+    }
+
+    try {
+      EmissionTracker::eventRegistered((string) $this->chave, (string) $this->tipo, $this->protocolo, $this->link);
+    } catch (\Throwable $e) {
+      error_log('[EmissoesEventosModel::create] ' . $e->getMessage());
     }
   }
 
