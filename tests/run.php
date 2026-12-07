@@ -594,6 +594,86 @@ $test('retorno de conserto rejeita referência, presença e pagamento 90 inváli
     }
 });
 
+$test('obrigatoriedade de referência depende da finalidade, não do CFOP de retorno de conserto', static function () use ($assertSame, $assertTrue): void {
+    $controller = new class extends CRT1Controller {
+        public function __construct()
+        {
+        }
+
+        public function validateContract(array $data): void
+        {
+            $this->validateEmissionData($data);
+        }
+
+        public function references(array $data): array
+        {
+            return $this->referencedNfeKeys($data);
+        }
+    };
+
+    $base = [
+        'cnpj' => '01272713000177',
+        'cfop' => '6916',
+        'finalidade' => 1,
+        'indicador_presenca' => 0,
+        'cliente' => [
+            'nome' => 'CLIENTE TESTE',
+            'tipo_documento' => 'CNPJ',
+            'documento' => '10962697000720',
+            'endereco' => [
+                'logradouro' => 'RUA TESTE', 'numero' => '1', 'bairro' => 'CENTRO',
+                'codigo_municipio' => '2611606', 'municipio' => 'Recife',
+                'uf' => 'PE', 'cep' => '50000000',
+            ],
+        ],
+        'produtos' => [[
+            'codigo' => '98', 'ean' => null, 'descricao' => 'PRODUTO TESTE', 'ncm' => '84295199',
+            'cfop' => '6916', 'unidade' => 'UN', 'quantidade' => 1, 'valor' => 100, 'total' => 100, 'origem' => 0,
+        ]],
+        'total' => 100,
+        'total_pago' => 0,
+        'troco' => 0,
+        'pagamentos' => [['codigo' => '90', 'valorpago' => 0]],
+    ];
+
+    $rejectionTags = static function (array $payload) use ($controller, $assertSame): array {
+        try {
+            $controller->validateContract($payload);
+        } catch (HttpException $exception) {
+            $assertSame(422, $exception->status());
+            return $exception->context()['error_tags'] ?? [];
+        }
+        return [];
+    };
+
+    // Retorno de conserto com finalidade normal e sem chave: aceito, sem NFref.
+    foreach ([[], ['nota_referencia' => ''], ['nota_referencia' => null, 'notas_referenciadas' => []]] as $variant) {
+        $payload = array_merge($base, $variant);
+        $assertSame([], $rejectionTags($payload), 'Retorno de conserto sem chave foi rejeitado.');
+        $assertSame([], $controller->references($payload));
+    }
+
+    // Chave válida continua aceita e normalizada.
+    $key = '29260510962697000720550020000500781262109988';
+    $payload = array_merge($base, ['nota_referencia' => '2926 0510 9626 9700 0720 5500 2000 0500 7812 6210 9988']);
+    $assertSame([], $rejectionTags($payload));
+    $assertSame([$key], $controller->references($payload));
+
+    // Chave informada com tamanho inválido continua rejeitada, sem mensagem duplicada de obrigatoriedade.
+    $tags = $rejectionTags(array_merge($base, ['notas_referenciadas' => ['1234']]));
+    $assertSame(['notas_referenciadas[0]: informe uma chave de NF-e com 44 dígitos.'], $tags);
+
+    // Devolução (finalidade 4) e complementar (finalidade 2) continuam exigindo referência.
+    foreach ([4 => 'finalidade 4', 2 => 'finalidade 2'] as $finalidade => $criterio) {
+        $tags = $rejectionTags(array_merge($base, ['finalidade' => $finalidade]));
+        $joined = implode(' ', $tags);
+        $assertTrue(str_contains($joined, 'nota_referencia'), "Finalidade {$finalidade} sem chave foi aceita.");
+        $assertTrue(str_contains($joined, $criterio), 'Mensagem não explica o critério aplicado.');
+
+        $assertSame([], $rejectionTags(array_merge($base, ['finalidade' => $finalidade, 'nota_referencia' => $key])));
+    }
+});
+
 $test('validação fiscal explica CFOP interestadual e CSOSN incompatível', static function () use ($assertSame, $assertTrue): void {
     $controller = (new ReflectionClass(CRT1Controller::class))->newInstanceWithoutConstructor();
     $company = new class {

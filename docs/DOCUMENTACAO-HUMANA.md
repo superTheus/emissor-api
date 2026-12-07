@@ -580,7 +580,8 @@ O ICMS monofásico/ST de combustível está fixado no código com bases e valore
 ### Frete, transportadora e referência
 
 - Se `produto.frete` não vier, o frete da raiz é rateado por `produto.total / total dos produtos`.
-- `nota_referencia` gera `refNFe`.
+- `nota_referencia` (ou a lista `notas_referenciadas`) gera `refNFe`; toda chave informada precisa ter 44 dígitos.
+- A referência só é obrigatória quando `finalidade` é 2 (complementar) ou 4 (devolução). Retorno de conserto (CFOP 5916/6916) com finalidade 1 pode ser emitido sem chave; nesse caso o grupo `NFref` é omitido.
 - `modalidade_frete` alimenta `modFrete`.
 - A transportadora só é adicionada quando `modalidade_frete === 9` no código atual, condição provavelmente invertida em relação ao significado fiscal usual.
 
