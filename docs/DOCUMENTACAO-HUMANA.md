@@ -512,7 +512,7 @@ Campos efetivamente obrigatórios porque são acessados diretamente:
 Por produto:
 
 - `cst_icms` é tratado como CSOSN; fallback `102`;
-- CSOSN `101`: aceita `aliquota_credito`;
+- CSOSN `101`/`201`: `aliquota_credito` (pCredSN) é **obrigatória**; sem ela a API responde `422`;
 - `201`/`202`/`203`: `mva`, `reducao_st`, `base_st`, `aliquota_st`, `valor_st`; `201` também crédito;
 - `500`: `base_retida`, `aliquota_st_retida`, `valor_st_retido`;
 - `900`: `mod_bc_icms`, `reducao`, `aliquota_icms`, `st` e campos ST;
@@ -597,15 +597,47 @@ O ICMS monofásico/ST de combustível está fixado no código com bases e valore
 
 ### Fluxo interno de autorização
 
-1. Carrega empresa, ambiente, série, número, certificado e configura `Tools` modelo 55.
-2. Testa `sefazStatus`; se não obtiver `107`, troca `tpEmis` para `9` e adiciona aviso de contingência.
-3. Monta chave e XML 4.00.
-4. Gera ide, emitente, destinatário, itens, tributos, totais, transporte, pagamentos e responsáveis.
-5. Assina o XML e envia lote síncrono.
-6. Trata `100`, `103`, `104` e `105`; demais códigos retornam HTTP `422` com o `cStat` da SEFAZ no corpo.
-7. Protocola XML, renderiza DANFE, grava XML/PDF, incrementa contador e insere `emissoes` com `tipo=NFE`.
+1. Carrega empresa e configura `Tools` modelo 55 (com a contingência SVC ativada quando `modoEmissao` é `6`/`7`). Certificado vencido retorna `422`.
+2. Valida o payload inteiro e devolve todos os erros em `error_tags`.
+3. Trava a numeração do emitente/modelo/ambiente (`GET_LOCK` no MySQL; `409` se outra emissão segurar a trava por mais de 30 s).
+4. Confere notas pendentes da mesma série (enviadas antes sem resposta) consultando a chave na SEFAZ; se alguma continuar sem resposta, a emissão para com `503`.
+5. Monta o XML 4.00 com `cNF` aleatório, totais calculados pela NFePHP a partir dos itens, assina e grava em `emissoes_pendentes` **antes** de enviar.
+6. Envia o lote síncrono. `100`/`150` autoriza; `103`/`105` consulta o recibo; `110`/`205`/`301`/`302`/`303` grava a nota como `denegada` (o número é consumido); `204` recupera a nota já autorizada; `539` avança a numeração e responde `409`; demais códigos respondem `422` com o `cStat`.
+7. Se a comunicação cair no meio do envio, consulta a chave: devolve a nota se ela foi autorizada, senão responde `502`.
+8. Protocola o XML, renderiza o DANFE, avança o contador (nunca para trás), grava `emissoes` e remove a pendência.
 
-> Apesar de selecionar contingência, o código ainda chama `sefazEnviaLote`; ele não implementa o ciclo operacional completo de contingência/offline.
+#### `modoEmissao`
+
+| Valor | Documento | Uso |
+|---|---|---|
+| `1` | NF-e e NFC-e | normal (padrão) |
+| `6` | NF-e | contingência SVC-AN, para UFs atendidas pelo SVC-AN |
+| `7` | NF-e | contingência SVC-RS, para UFs atendidas pelo SVC-RS |
+| `9` | NFC-e | contingência offline |
+
+Os modos `6`, `7` e `9` exigem `justificativa_contingencia` com 15 a 256 caracteres. Modo SVC incompatível com a UF do emitente retorna `422`.
+
+#### Respostas além de `200`/`422`
+
+| HTTP | Quando |
+|---|---|
+| `201` | NFC-e em contingência offline: `status: "contingencia"`, XML e DANFCE válidos; transmitida depois pelo worker |
+| `202` | lote ainda em processamento na SEFAZ; inclui `chave` para consulta posterior |
+| `409` | numeração travada por outra emissão, ou `539` (número já usado com outra chave): reenviar |
+| `502` | comunicação com a SEFAZ caiu e a nota não foi encontrada; o número foi liberado ou ficou para inutilização |
+| `503` | existe nota anterior da mesma série sem resposta da SEFAZ; aguarde o worker ou tente de novo |
+
+#### Pagamento com cartão (`tPag` `03`, `04` ou `17`)
+
+Por padrão a nota sai com `tpIntegra=2` (pagamento não integrado). Opcionalmente, envie no pagamento: `cnpj_credenciadora` (14 dígitos), `bandeira` (`tBand`, 2 dígitos) e `autorizacao` (`cAut`, até 128 caracteres).
+
+#### Worker de pendências
+
+`scripts/emissoes-pendentes-worker.php` resolve notas sem resposta e transmite NFC-e de contingência offline. Agende a cada 5 minutos:
+
+```
+0-59/5 * * * * php /caminho/para/back/scripts/emissoes-pendentes-worker.php >> /var/log/emissor-pendentes.log 2>&1
+```
 
 ### Resposta de sucesso
 
@@ -740,7 +772,7 @@ Respostas de erro da API:
 |---:|---|---|
 | `400` | body ausente/JSON inválido | `{"error":"Dados não fornecidos."}` ou erro de JSON |
 | `404` | empresa ou emissão não encontrada | `{"error":"Empresa não encontrada."}` ou `{"error":"Emissão não encontrada."}` |
-| `422` | campo ausente, justificativa curta, tipo diferente de `NFE`, bloqueio atual do validador de emissão ou rejeição da SEFAZ | erro local ou `{"status":"error","message":"Erro ao cancelar: ..."}` |
+| `422` | campo ausente, justificativa curta, tipo diferente de `NFE` ou rejeição da SEFAZ (`codigo` traz o `cStat` do evento) | erro local ou `{"status":"error","message":"Erro ao cancelar: ..."}` |
 | `500` | certificado, comunicação, protocolo, PDF ou persistência falhou | `{"error":"Erro interno ao cancelar a NF-e."}` |
 
 Rejeições SEFAZ que merecem tratamento do cliente incluem `215` (schema), `217/580` (documento inexistente ou evento exige documento autorizado), `220/501` (prazo superior ao permitido, conforme regra/serviço do autorizador), `222` (protocolo divergente), `573` (evento duplicado), `574` (autor divergente) e `577`, `578` ou `579` (data/hora inválida). A API atual não devolve o `cStat` separadamente no erro de cancelamento; ele aparece apenas indiretamente quando fizer parte de `xMotivo`.
@@ -861,7 +893,7 @@ As CC-e persistidas podem ser recuperadas posteriormente por `POST /fiscal/event
 
 `POST /fiscal/nfce/`
 
-O payload é semelhante ao de NF-e, mas a implementação é separada e não usa os controllers CRT. Produtos e pagamentos não podem estar vazios.
+O payload é semelhante ao de NF-e e usa o mesmo fluxo de autorização, numeração travada, pendências, pagamentos e ICMSSN (veja a seção 7). Produtos e pagamentos não podem estar vazios. `cliente` é opcional; sem documento, a NFC-e sai sem destinatário. `troco`, se omitido, é calculado como soma dos pagamentos menos o total da nota.
 
 ```json
 {
@@ -897,15 +929,15 @@ O payload é semelhante ao de NF-e, mas a implementação é separada e não usa
 }
 ```
 
-Com consumidor identificado e diferente de `CONSUMIDOR FINAL`, o endereço, se enviado, usa os mesmos campos da NF-e. A situação tributária da empresa é usada como CSOSN; alguns valores de `cliente.tipo_icms` servem como fallback.
+Com consumidor identificado e diferente de `CONSUMIDOR FINAL`, o endereço, se enviado, usa os mesmos campos da NF-e. O CSOSN de cada item vem de `produto.csosn` ou `produto.cst_icms`; sem eles, da situação tributária da empresa; por fim `102`.
 
 Fluxo:
 
-1. carrega série/número e CSC do ambiente;
-2. monta XML modelo 65, sempre com destino interno, consumidor final e presença física;
-3. usa ICMSSN para itens comuns, independentemente do CRT cadastrado;
-4. exige ao menos um pagamento;
-5. assina, envia, protocola, gera DANFCE 80 mm, salva e incrementa contador NFC-e.
+1. valida o payload (incluindo soma dos pagamentos ≥ total da nota) e o cadastro (CSC/CSCId do ambiente, município e UF);
+2. trava a numeração, confere pendências e monta XML modelo 65 com destino interno, consumidor final e presença física;
+3. CRT 1/4 usam ICMSSN; CRT 2/3 usam o bloco `icms` do produto;
+4. assina, grava a pendência e envia (ou, em `modoEmissao` 9, devolve a NFC-e offline com HTTP `201`);
+5. protocola, gera DANFCE 80 mm, salva e avança o contador NFC-e.
 
 ### Resposta de sucesso
 
@@ -935,14 +967,6 @@ O mesmo formato abaixo é utilizado para rejeições de NF-e e NFC-e. Neste exem
   "etapa": "autorização da SEFAZ"
 }
 ```
-
-Pontos específicos da implementação:
-
-- o total `vNF` usa apenas a soma de `produto.total`, sem incorporar frete, desconto ou acréscimo nas totalizações finais;
-- PIS/COFINS são construídos dentro do objeto passado a `tagimposto`, não por `tagPIS`/`tagCOFINS` como na NF-e;
-- não há teste de status SEFAZ nem ativação de contingência, apesar de existir um método privado não usado;
-- o erro pode devolver o CSC no JSON, informação sensível;
-- o fluxo pressupõe Simples Nacional/CSOSN, mesmo quando a empresa tem CRT 2 ou 3.
 
 ### Cancelamento NFC-e
 
@@ -1247,7 +1271,7 @@ Prioridade crítica:
 2. A rota de empresa devolve segredos e o JSON de erro da NFC-e pode devolver CSC.
 3. O contador NFS-e atualiza colunas de NF-e, causando repetição de DPS e corrupção da numeração NF-e.
 4. O ICMS de combustível usa valores fixos de exemplo.
-5. Não há transação/lock ao ler e incrementar números. Requisições simultâneas podem emitir o mesmo número.
+5. Não há transação/lock ao ler e incrementar números. Requisições simultâneas podem emitir o mesmo número. **Resolvido em 07/12/2026 para NF-e e NFC-e** (lock por emitente/modelo/ambiente e pendências); a NFS-e continua sem lock.
 
 Prioridade alta:
 
@@ -1255,8 +1279,8 @@ Prioridade alta:
 2. `Connection::openConnection()` retorna uma string em caso de falha, em vez de lançar exceção; Models então tentam chamar `prepare()` nessa string.
 3. Os Models capturam e imprimem erros PDO, frequentemente permitindo que o controller continue com `200` e `null` ou misturando texto com JSON.
 4. NF-e em CRT 2/3 calcula ICMS em `valorIcms`, mas não o soma em `totalIcms`; PIS/COFINS/IPI do CRT 3 também não alimentam todos os totais globais.
-5. Na NFC-e, totais ignoram desconto/frete/acréscimo e o fluxo tributário presume ICMSSN para qualquer CRT.
-6. A contingência NF-e é apenas parcialmente sinalizada, sem fluxo offline completo.
+5. Na NFC-e, totais ignoram desconto/frete/acréscimo e o fluxo tributário presume ICMSSN para qualquer CRT. **Resolvido em 07/12/2026.**
+6. A contingência NF-e é apenas parcialmente sinalizada, sem fluxo offline completo. **Resolvido em 07/12/2026:** SVC-AN/SVC-RS para NF-e e offline (tpEmis 9) para NFC-e, com worker.
 7. Upload de certificado ocorre antes da validação; certificado inválido deixa arquivo órfão.
 
 Prioridade média:
@@ -1265,8 +1289,8 @@ Prioridade média:
 2. `EmissoesEventosModel::__construct($chave)` define `chave`, mas `getById()` consulta por `id`, que não foi definido.
 3. `CompanyModel::getById()` não trata `fetch()` falso antes de acessar índices.
 4. `CompanyModel::create()` não inclui CNAE, IM e atividade.
-5. As rotas de cancelamento/CC-e da NF-e passam pelo validador de emissão completa e podem rejeitar o payload correto antes de transmitir o evento.
-6. Cancelamento e CC-e aceitam `cStat 128` sem validar explicitamente o `retEvento.infEvento.cStat`; lote processado não significa, por si só, evento homologado.
+5. As rotas de cancelamento/CC-e da NF-e passam pelo validador de emissão completa e podem rejeitar o payload correto antes de transmitir o evento. **Resolvido em 07/12/2026.**
+6. Cancelamento e CC-e aceitam `cStat 128` sem validar explicitamente o `retEvento.infEvento.cStat`; lote processado não significa, por si só, evento homologado. **Resolvido em 07/12/2026.**
 7. O sucesso NFS-e exige `codigo` inteiro `201`; string `"201"` cai no erro.
 8. Não há testes automatizados, schema versionado, paginação, rate limit, logs estruturados ou contrato OpenAPI.
 

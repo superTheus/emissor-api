@@ -138,6 +138,51 @@ Os campos aceitos são os campos ICMS/monofásicos encaminhados ao NFePHP. A com
 - CRT 4 é mapeado para `opSimpNac=2` (MEI).
 - Erros internos não expõem detalhes do SDK ao consumidor.
 
+## Emissão de NF-e e NFC-e — 07/12/2026
+
+Revisão completa do fluxo de emissão. NF-e e NFC-e passam a compartilhar serviços em `app/Services/Fiscal` e traits em `app/Controllers/Fiscal/Concerns`.
+
+### Numeração e recuperação
+
+- `FiscalSequence` trava a numeração por emitente/modelo/ambiente com `GET_LOCK` (30 s; depois disso `409`) e avança o contador com `UPDATE ... GREATEST(...)`, sem regravar a empresa inteira e sem voltar.
+- Migration `database/2026-12-07-001-emissoes-pendentes.sql`: cada nota assinada é gravada em `emissoes_pendentes` **antes** do envio. Queda de comunicação não perde a nota: a próxima emissão (ou o worker) consulta a chave e grava a autorizada; se a SEFAZ não a conhece, o número é reaproveitado ou marcado para inutilização.
+- `204` (duplicidade) recupera a nota autorizada; `539` avança a numeração; `110/205/301/302/303` gravam a nota como `denegada` (fora do faturamento e dos webhooks de autorização).
+- `cNF` passa a ser aleatório (8 dígitos, diferente de `nNF`). Antes era sempre `02026100`.
+
+### Contingência
+
+- NF-e: `modoEmissao` `6` (SVC-AN) ou `7` (SVC-RS), conforme a UF, com `justificativa_contingencia`. O modo `9` deixou de ser ativado automaticamente na NF-e.
+- NFC-e: `modoEmissao` `9` (offline) responde `201` com XML e DANFCE; `scripts/emissoes-pendentes-worker.php` transmite depois. Agende no cron a cada 5 minutos.
+
+### Montagem do XML
+
+- Totais (`ICMSTot`) calculados pela NFePHP a partir dos itens; `vUnCom`/`vUnTrib` com até 10 casas; `vProd` arredondado em centavos (`FiscalMath`); frete rateado em centavos sem sobra.
+- NF-e exige documento do destinatário (não gera mais CPF aleatório nem `000`); NFC-e sem documento sai sem `dest`.
+- `autXML` só é enviado com `cnpj_consulta` ou `AUTXML_CNPJ_PADRAO`; não há mais CNPJ fixo no código.
+- Cartão (`03`, `04`, `17`): `tpIntegra=2`; `cnpj_credenciadora`, `bandeira` e `autorizacao` são opcionais e validados.
+- CSOSN `101`/`201` exigem `aliquota_credito`; ST e ST retido vêm dos campos do produto.
+- NFC-e: CSOSN por item (`produto.csosn`/`cst_icms` → situação tributária da empresa → `102`); CRT 2/3 usam ICMS CST; troco calculado quando omitido; soma dos pagamentos validada contra o total; CSC/CSCId validados antes de montar.
+- Certificado vencido é recusado antes de falar com a SEFAZ.
+- `DANFE_RODAPE` (opcional) define o rodapé do DANFE/DANFCE.
+
+### Mudanças de contrato
+
+| Item | Antes | Agora |
+|---|---|---|
+| `modoEmissao` NF-e | qualquer valor | `1`, `6`, `7` (+ justificativa para 6/7) |
+| `modoEmissao` NFC-e | ignorado | `1`, `9` (+ justificativa para 9) |
+| cliente NF-e sem documento | CPF gerado | `422` |
+| CSOSN 101/201 sem `aliquota_credito` | crédito zerado | `422` |
+| novos HTTP | — | `201` contingência, `409` numeração, `502` comunicação, `503` pendência sem resposta |
+| `AUTXML_CNPJ_PADRAO` vazio | CNPJ fixo no código | sem `autXML` |
+
+### Verificação
+
+- `php tests/run.php` no container: 37 testes (NF-e e NFC-e completas montadas com empresa simulada, validações, CSOSN, cartão, rateio).
+- `tests/smoke-fiscal-db.php` no MariaDB local: lock, avanço do contador e ciclo da pendência.
+- **Não houve envio real à SEFAZ**: autorização, contingência SVC, offline e consulta de chave precisam ser homologados por UF.
+- A NFS-e mantém o incremento antigo de numeração (fora do escopo desta rodada).
+
 ## Dependências
 
 Uma auditoria encontrou cinco advisories médios nas dependências HTTP transitivas. Foram atualizados:
@@ -165,8 +210,8 @@ Não foram executadas chamadas reais à SEFAZ ou NFS-e. O banco configurado cont
 ## Pendências que exigem decisão de arquitetura
 
 1. Respeitar a decisão de 04/11/2026: o emissor está público, sem API_TOKEN obrigatório. Reintrodução de autenticação exige nova decisão do usuário.
-2. Reservar numeração fiscal com transação/lock ou serviço próprio. A correção atual não elimina corrida entre requisições simultâneas.
+2. ~~Reservar numeração fiscal com lock.~~ Feito para NF-e/NFC-e em 07/12/2026; falta a NFS-e.
 3. Fixar versões estáveis dos SDKs fiscais que ainda usam `dev-master`.
 4. Criar migrations do schema e constraints de unicidade por empresa/modelo/ambiente/série/número.
 5. Criar fixtures XML por CRT/CST/CSOSN e homologar por UF/município.
-6. Implementar contingência NF-e/NFC-e completa, reconciliação e idempotência.
+6. ~~Contingência NF-e/NFC-e, reconciliação e idempotência.~~ Feito em 07/12/2026; falta homologar por UF.

@@ -12,7 +12,15 @@ use App\Models\CompanyModel;
 
 final class FiscalController
 {
-  private BaseFiscalController $handler;
+  private const HANDLERS = [
+    1 => CRT1Controller::class,
+    2 => CRT2Controller::class,
+    3 => CRT3Controller::class,
+    4 => CRT4Controller::class,
+  ];
+
+  private array $data;
+  private int $crt;
 
   public function __construct($data = null)
   {
@@ -24,35 +32,37 @@ final class FiscalController
       throw new HttpException('CNPJ não informado.', 422);
     }
 
-    $this->handler = $this->handlerFor($data);
+    $this->data = $data;
+    $this->crt = $this->resolveCrtByCnpj($data['cnpj']);
+
+    if (!isset(self::HANDLERS[$this->crt])) {
+      throw new HttpException('CRT inválido ou não suportado.', 422, ['crt' => $this->crt]);
+    }
   }
 
   public function createNfe(bool $preview = false)
   {
-    return $this->handler->createNfe($preview);
+    // Só a emissão recebe o payload no construtor: ele valida e monta a NF-e.
+    return $this->handler($this->data)->createNfe($preview);
   }
 
   public function cancelNfe(array $data)
   {
-    return $this->handler->cancelNfe($data);
+    // Cancelamento e CC-e não têm produtos nem cliente; o handler carrega a
+    // empresa e o certificado sozinho a partir do CNPJ do payload.
+    return $this->handler()->cancelNfe($data);
   }
 
   public function gerarCC(array $data)
   {
-    return $this->handler->gerarCC($data);
+    return $this->handler()->gerarCC($data);
   }
 
-  private function handlerFor(array $data): BaseFiscalController
+  private function handler(?array $data = null): BaseFiscalController
   {
-    $crt = $this->resolveCrtByCnpj($data['cnpj']);
+    $class = self::HANDLERS[$this->crt];
 
-    return match ($crt) {
-      1 => new CRT1Controller($data),
-      2 => new CRT2Controller($data),
-      3 => new CRT3Controller($data),
-      4 => new CRT4Controller($data),
-      default => throw new HttpException('CRT inválido ou não suportado.', 422, ['crt' => $crt]),
-    };
+    return new $class($data);
   }
 
   private function resolveCrtByCnpj(string $cnpj): int

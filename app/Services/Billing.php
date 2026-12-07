@@ -161,14 +161,14 @@ final class Billing
     $rows = Db::all(
       "SELECT tipo, COUNT(*) AS total
          FROM emissoes
-        WHERE conta_id = ? AND ambiente = 'production' AND created_at >= ? AND created_at < ?
+        WHERE conta_id = ? AND ambiente = 'production' AND status <> 'denegada' AND created_at >= ? AND created_at < ?
         GROUP BY tipo",
       [$accountId, $period['start'], $period['end']]
     );
     $cnpjs = Db::one(
       "SELECT COUNT(DISTINCT empresa) AS total
          FROM emissoes
-        WHERE conta_id = ? AND ambiente = 'production' AND created_at >= ? AND created_at < ?",
+        WHERE conta_id = ? AND ambiente = 'production' AND status <> 'denegada' AND created_at >= ? AND created_at < ?",
       [$accountId, $period['start'], $period['end']]
     );
 

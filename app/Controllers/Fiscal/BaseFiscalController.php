@@ -3,39 +3,45 @@
 namespace App\Controllers\Fiscal;
 
 use App\Controllers\UtilsController;
+use App\Controllers\Fiscal\Concerns\BuildsSharedTags;
+use App\Controllers\Fiscal\Concerns\DescribesEmissionErrors;
 use App\Controllers\Fiscal\Concerns\HandlesSefazAuthorizationResponse;
+use App\Controllers\Fiscal\Concerns\ReadsSefazEventResult;
 use App\Http\HttpException;
 use App\Http\JsonResponse;
 use App\Models\CompanyModel;
 use App\Models\EmissoesEventosModel;
 use App\Models\EmissoesModel;
-use App\Models\FormaPagamentoModel;
+use App\Services\Fiscal\DocumentPdf;
+use App\Services\Fiscal\FiscalMath;
+use App\Services\Fiscal\SefazTools;
 use NFePHP\Common\Keys;
 use NFePHP\DA\NFe\Daevento;
 use NFePHP\DA\NFe\Danfe;
 use NFePHP\NFe\Common\Standardize;
 use NFePHP\NFe\Complements;
+use NFePHP\NFe\Factories\Contingency;
 use NFePHP\NFe\Make;
-use NFePHP\NFe\Tools;
 use stdClass;
 
 abstract class BaseFiscalController
 {
   use HandlesSefazAuthorizationResponse;
+  use ReadsSefazEventResult;
+  use DescribesEmissionErrors;
+  use BuildsSharedTags;
 
   protected $nfe;
   protected $tools;
   protected $currentXML;
   protected $currentPDF;
-  protected $config;
   protected $numero;
   protected $serie;
-  protected $csc;
-  protected $csc_id;
   protected $ambiente;
   protected $company;
-  protected $certificado;
   protected $modo_emissao = 1;
+  /** dhCont da contingência SVC (modoEmissao 6/7). */
+  protected $dataContingencia;
   protected $currentChave;
   protected $dataEmissao;
   protected $total_produtos = 0;
@@ -70,13 +76,14 @@ abstract class BaseFiscalController
   protected $totalImpostoProduto = 0.00;
   protected $totalFrete = 0.00;
   protected $modalidadeFrete = 9;
-  protected $totalOutrasDespesas = 0;
   protected $totalDesconto = 0;
   protected $receiptPollAttempts = 0;
   protected $receiptNumber;
   protected const MAX_RECEIPT_POLLS = 5;
   protected const VALID_NFE_PURPOSES = [1, 2, 3, 4];
   protected const VALID_PRESENCE_INDICATORS = [0, 1, 2, 3, 4, 5, 9];
+  /** 1 normal, 6 SVC-AN, 7 SVC-RS. FS-IA, EPEC e FS-DA (2, 4, 5) exigem fluxos que a API não tem. */
+  protected const VALID_EMISSION_MODES = [1, 6, 7];
 
   public function __construct($data = null)
   {
@@ -126,53 +133,47 @@ abstract class BaseFiscalController
     $this->company = new CompanyModel($company[0]['id']);
     $this->ambiente = max(1, (int) $this->company->getTpamb());
     $isProduction = $this->ambiente === 1;
+    // Valores de referência para validação e pré-visualização; a emissão relê
+    // série e número com a numeração travada.
     $this->serie = $isProduction ? $this->company->getSerie_nfe() : $this->company->getSerie_nfe_homologacao();
     $this->numero = $isProduction ? $this->company->getNumero_nfe() : $this->company->getNumero_nfe_homologacao();
-    $this->csc = $isProduction ? $this->company->getCsc() : $this->company->getCsc_homologacao();
-    $this->csc_id = $isProduction ? $this->company->getCsc_id() : $this->company->getCsc_id_homologacao();
     if (isset($this->data['produtos'])) {
       $this->validateIssuerConfiguration();
     }
 
-    try {
-      $this->certificado = UtilsController::getCertificado($this->company->getCertificado());
-      $certificateData = $this->company->getCertificate();
-      $validFrom = (int) ($certificateData['validFrom_time_t'] ?? 0);
-      $validTo = (int) ($certificateData['validTo_time_t'] ?? 0);
-      $now = time();
-      if ($validFrom === 0 || $validTo === 0 || $now < $validFrom || $now > $validTo) {
-        throw new \RuntimeException('Certificado expirado ou ainda não válido.');
-      }
-    } catch (\Throwable $exception) {
-      throw new HttpException(
-        'Certificado do emitente não está utilizável.',
-        422,
-        ['error_tags' => [$exception->getMessage()], 'etapa' => 'configuração do emitente']
-      );
-    }
-    $this->config = $this->setConfig();
-
     // Para emissão, dataEmissao é relevante; para cancelamento/CCe, não atrapalha.
     if (empty($this->dataEmissao)) {
-      // Usa a data/hora atual do servidor com timezone configurado
       $this->dataEmissao = (new \DateTime('now'))->format('Y-m-d\TH:i:sP');
     }
 
-    try {
-      $this->tools = new Tools(
-        json_encode($this->config),
-        UtilsController::readPfxForNFePHP($this->certificado, $this->company->getSenha())
-      );
-    } catch (\Throwable $exception) {
-      throw new HttpException(
-        'Certificado do emitente não está utilizável.',
-        422,
-        ['error_tags' => ['Verifique o arquivo e a senha do certificado.'], 'etapa' => 'configuração do emitente']
-      );
-    }
-    $this->tools->model($this->mod);
+    $this->tools = SefazTools::create($this->company, (int) $this->mod, (int) $this->ambiente, $this->svcContingency());
 
     return true;
+  }
+
+  /** Contingência SVC (6 = SVC-AN, 7 = SVC-RS): a NFePHP envia ao autorizador virtual e ajusta tpEmis/dhCont/xJust. */
+  protected function svcContingency(): ?Contingency
+  {
+    $mode = (int) $this->modo_emissao;
+    if (!in_array($mode, [6, 7], true)) {
+      return null;
+    }
+
+    $uf = strtoupper((string) $this->company->getUf());
+    $contingency = new Contingency();
+    $contingency->activate($uf, (string) ($this->data['justificativa_contingencia'] ?? ''));
+
+    if ((int) $contingency->tpEmis !== $mode) {
+      $expected = (int) $contingency->tpEmis === 6 ? 'SVC-AN (modoEmissao 6)' : 'SVC-RS (modoEmissao 7)';
+      throw new HttpException(
+        'Contingência incompatível com a UF do emitente.',
+        422,
+        ['error_tags' => ["modoEmissao: para emitentes de {$uf} a contingência é {$expected}."], 'etapa' => 'validação']
+      );
+    }
+    $this->dataContingencia = date('Y-m-d\TH:i:sP', (int) $contingency->timestamp);
+
+    return $contingency;
   }
 
   /**
@@ -200,13 +201,15 @@ abstract class BaseFiscalController
       throw new \Exception('CNPJ da empresa não informado');
     }
 
+    // Antes de criar o cliente da SEFAZ: a contingência SVC muda o autorizador.
+    $this->modo_emissao = (int) ($data['modoEmissao'] ?? 1);
+
     if ($this->bootstrapCompanyAndToolsByCnpj($data['cnpj']) === false) {
       throw new HttpException('Empresa não encontrada.', 404);
     }
 
     $this->validateEmissionContext($data);
 
-    $this->modo_emissao = isset($data['modoEmissao']) ? $data['modoEmissao'] : 1;
     $this->produtos = isset($data['produtos']) ? $data['produtos'] : [];
 
     $this->baseCalculo = floatval($this->data['total'] ?? 0) + floatval($this->data['total_acrescimo'] ?? 0) + floatval($this->data['total_frete'] ?? 0) - floatval($this->data['total_desconto'] ?? 0);
@@ -225,43 +228,7 @@ abstract class BaseFiscalController
       }
     }
 
-    if (isset($data['pagamentos'])) {
-      $this->pagamentos = array_map(
-        function ($pagamento) {
-          if (!isset($pagamento['codigo'], $pagamento['valorpago'])) {
-            throw new \InvalidArgumentException('Pagamento exige código e valor pago.');
-          }
-          try {
-            $formaPagamentoModel = new FormaPagamentoModel($pagamento['codigo']);
-          } catch (\RuntimeException $exception) {
-            if ($exception->getMessage() === 'Forma de pagamento não encontrada.') {
-              throw new \InvalidArgumentException($exception->getMessage());
-            }
-            throw $exception;
-          }
-
-          return [
-            "indPag"    => $formaPagamentoModel->getCurrent()->cod_meio,
-            "tPag"      => $formaPagamentoModel->getCurrent()->codigo,
-            "valorpago" => $pagamento['valorpago']
-          ];
-        },
-        $data['pagamentos']
-      );
-    } else {
-      $this->pagamentos = [];
-    }
-
-    if ($this->conexaoSefaz() === false) {
-      // tpEmis=9 é contingência offline exclusiva da NFC-e (modelo 65).
-      // Para NF-e modelo 55, mantemos o modo solicitado.
-      array_push(
-        $this->warnings,
-        'A consulta de status da SEFAZ falhou; a autorização será tentada no modo de emissão informado.'
-      );
-    }
-
-    $this->montaChave();
+    $this->pagamentos = isset($data['pagamentos']) ? $this->mapearPagamentos($data['pagamentos']) : [];
   }
 
   protected function validateIssuerConfiguration(): void
@@ -360,8 +327,15 @@ abstract class BaseFiscalController
       $errors[] = 'cfop: informe um CFOP válido com 4 dígitos.';
     }
 
-    if (isset($data['modoEmissao']) && !in_array((int) $data['modoEmissao'], [1, 2, 4, 5, 6, 7], true)) {
-      $errors[] = 'modoEmissao: valor inválido para NF-e modelo 55. Use 1, 2, 4, 5, 6 ou 7.';
+    $emissionMode = (int) ($data['modoEmissao'] ?? 1);
+    if (isset($data['modoEmissao']) && !in_array($emissionMode, self::VALID_EMISSION_MODES, true)) {
+      $errors[] = 'modoEmissao: use 1 (normal), 6 (contingência SVC-AN) ou 7 (contingência SVC-RS).';
+    }
+    if (in_array($emissionMode, [6, 7], true)) {
+      $justification = trim((string) ($data['justificativa_contingencia'] ?? ''));
+      if (mb_strlen($justification) < 15 || mb_strlen($justification) > 256) {
+        $errors[] = 'justificativa_contingencia: obrigatória na contingência SVC, com 15 a 256 caracteres.';
+      }
     }
 
     if (isset($data['finalidade']) && (!is_numeric($data['finalidade']) || !in_array((int) $data['finalidade'], self::VALID_NFE_PURPOSES, true))) {
@@ -451,6 +425,8 @@ abstract class BaseFiscalController
     }
 
     $productsTotal = 0.0;
+    $productsFreight = 0.0;
+    $hasItemFreight = false;
     $products = $data['produtos'] ?? null;
     if (!is_array($products)) {
       if (array_key_exists('produtos', $data)) {
@@ -497,7 +473,22 @@ abstract class BaseFiscalController
           }
           $productsTotal += (float) $product['total'];
         }
+
+        if (is_numeric($product['frete'] ?? null) && (float) $product['frete'] > 0) {
+          $hasItemFreight = true;
+          $productsFreight += (float) $product['frete'];
+        }
       }
+    }
+
+    if (isset($data['total_frete']) && !is_numeric($data['total_frete'])) {
+      $errors[] = 'total_frete: deve ser numérico.';
+    } elseif ($hasItemFreight && (float) ($data['total_frete'] ?? 0) > 0 && abs($productsFreight - (float) $data['total_frete']) > 0.01) {
+      $errors[] = sprintf(
+        'total_frete: a soma do frete dos produtos é %.2f, mas foi informado %.2f. Informe o frete por produto ou só o total.',
+        $productsFreight,
+        (float) $data['total_frete']
+      );
     }
 
     if (isset($data['total']) && !is_numeric($data['total'])) {
@@ -542,6 +533,7 @@ abstract class BaseFiscalController
         } else {
           $paymentsTotal += (float) $payment['valorpago'];
         }
+        $errors = array_merge($errors, $this->cardDetailErrors($payment, $path));
       }
     }
 
@@ -624,6 +616,18 @@ abstract class BaseFiscalController
         );
       }
 
+      if (
+        $crt === 1
+        && in_array((string) ($product['cst_icms'] ?? ''), ['101', '201'], true)
+        && (!is_numeric($product['aliquota_credito'] ?? null) || (float) $product['aliquota_credito'] <= 0)
+      ) {
+        $errors[] = sprintf(
+          'produtos[%d].aliquota_credito: CSOSN %s exige o percentual de crédito do Simples Nacional da empresa (pCredSN).',
+          $index,
+          (string) $product['cst_icms']
+        );
+      }
+
       if ($crt === 4 && array_key_exists('csosn', $product) && !in_array((string) $product['csosn'], ['102', '103', '300', '400', '500'], true)) {
         $errors[] = sprintf(
           'produtos[%d].csosn: valor %s inválido para CRT 4. Use 102, 103, 300, 400 ou 500.',
@@ -661,117 +665,28 @@ abstract class BaseFiscalController
     $stage = 'montagem das tags';
 
     try {
-      $std = new stdClass();
-      $std->versao = '4.00';
-      $this->nfe->taginfNFe($std);
-      $this->nfe->tagide($this->generateIdeData($this->data));
-      $this->nfe->tagemit($this->generateDataCompany());
-      $this->nfe->tagenderEmit($this->generateDataAddress());
-      $this->nfe->tagdest($this->generateClientData($this->data));
-      $this->nfe->tagenderDest($this->generateClientAddressData($this->data['cliente']['endereco']));
-
-      if (($this->data['total_frete'] ?? 0) > 0) {
-        $this->totalFrete = floatval($this->data['total_frete']);
-      }
-
-      $this->baseTotalIcms = 0;
-      $this->totalIcms = 0;
-      $this->total_produtos = 0;
-      $this->totalDesconto = 0;
-
-      foreach ($this->data['produtos'] as $produto) {
-        $this->total_produtos += floatval($produto['total']);
-        $this->totalDesconto += floatval($produto['desconto'] ?? 0);
-      }
-
-      foreach ($this->produtos as $index => $produto) {
-        $produto['frete'] = isset($produto['frete']) && $produto['frete'] ? $produto['frete'] : $this->rateioFrete($produto['total'], $this->total_produtos, $this->totalFrete);
-
-        $this->baseCalculo = max(
-          0,
-          floatval($produto['total'])
-          - floatval($produto['desconto'] ?? 0)
-          + floatval($produto['frete'])
-          + floatval($produto['outras_despesas'] ?? 0)
-        );
-        $this->origem = $produto['origem'];
-
-        $this->nfe->tagprod($this->generateProductData($produto, $index + 1));
-
-        if (isset($produto['informacoes_adicionais']) && !empty($produto['informacoes_adicionais'])) {
-          $this->nfe->taginfAdProd($this->generateProdutoInfoAdicional($produto, $index + 1));
-        }
-
-        $this->processarImpostosProduto($produto, $index);
-
-        $this->nfe->tagimposto($this->generateImpostoData($produto, $index + 1));
-        $this->totalImpostoProduto = 0;
-        // $this->totalIcms += number_format($this->valorIcms, 2, ".", "");
-      }
-
-      $this->nfe->tagICMSTot($this->generateIcmsTot($this->data));
-      $this->nfe->tagTotal($this->generateNFTotal());
-
-      if (isset($this->data['observacao']) && !empty(trim($this->data['observacao']))) {
-        $this->nfe->taginfAdic($this->generateIcmsInfo($this->data));
-      }
-
-      foreach ($this->referencedNfeKeys($this->data) as $referencia) {
-        $this->nfe->tagrefNFe($this->generateReferencia($referencia));
-      }
-
-      $this->nfe->taginfRespTec($this->generateResponsavelTecnico());
-      $this->nfe->tagtransp($this->generateFreteData($this->data));
-
-      if ($this->modalidadeFrete !== 9 && isset($this->data['transportadora'])) {
-        $this->nfe->tagtransporta($this->generateTransportadoraData($this->data['transportadora']));
-
-        if (isset($this->data['transportadora']['veiculo'])) {
-          $this->nfe->tagveicTransp($this->generateVeiculoData($this->data['transportadora']['veiculo']));
-        }
-      }
-
-      $this->nfe->tagvol($this->generateVolumeData($this->data));
-
-      $this->nfe->tagpag($this->generateFaturaData());
-      $this->nfe->tagautXML($this->generateAutXMLData($this->data));
-
-      foreach ($this->pagamentos as $pagamento) {
-        $this->nfe->tagdetPag($this->generatePagamentoData($pagamento));
-      }
-
-      $stage = 'geração do XML';
-      $this->currentXML = $this->nfe->getXML();
-
-      $xmlErrors = $this->nfeErrors();
-      if ($this->currentXML === '' || $xmlErrors !== []) {
-        throw new \InvalidArgumentException('O XML da NF-e não pôde ser gerado com os dados informados.');
-      }
-
       if ($onlyPreview) {
+        // A pré-visualização não consome número nem fala com a SEFAZ.
+        $this->montarXml();
         $stage = 'geração da pré-visualização';
         $this->processarPreview();
         return;
       }
 
-      $stage = 'assinatura digital';
-      $this->currentXML = $this->tools->signNFe($this->currentXML);
-
-      $stage = 'comunicação com a SEFAZ';
-      $this->response = $this->tools->sefazEnviaLote([$this->currentXML], str_pad(1, 15, '0', STR_PAD_LEFT), 1);
-
-      $stage = 'leitura da resposta da SEFAZ';
-      $stdCl = new Standardize();
-      $std = $stdCl->toStd($this->response);
-      $this->setCurrentData($std);
-      $stage = 'processamento da resposta da SEFAZ';
-      $this->analisaRetorno($std);
+      $this->emitirComNumeracao(fn() => $this->montarXml(), $stage);
+    } catch (HttpException $e) {
+      if ($e->status() >= 500) {
+        $this->logEmissionException($e, $stage);
+      }
+      JsonResponse::error($e->getMessage(), $e->status(), $e->context());
     } catch (\Throwable $e) {
       $this->logEmissionException($e, $stage);
       $isPayloadError = $e instanceof \InvalidArgumentException
-        && in_array($stage, ['montagem das tags', 'geração do XML', 'geração da pré-visualização'], true);
+        && in_array($stage, ['montagem das tags', 'geração da pré-visualização'], true);
       $isSefazError = in_array($stage, [
+        'conferência de emissões pendentes',
         'comunicação com a SEFAZ',
+        'consulta após falha de comunicação',
         'leitura da resposta da SEFAZ',
         'processamento da resposta da SEFAZ',
       ], true);
@@ -788,75 +703,115 @@ abstract class BaseFiscalController
     }
   }
 
-  protected function nfeErrors(): array
+  protected function documentType(): string
   {
-    if (!is_object($this->nfe) || !method_exists($this->nfe, 'getErrors')) {
-      return [];
-    }
-
-    return array_values(array_unique(array_filter(
-      array_map(static fn($error) => trim((string) $error), $this->nfe->getErrors()),
-      static fn($error) => $error !== ''
-    )));
+    return 'NFE';
   }
 
-  protected function emissionErrorTags(\Throwable $exception, string $stage): array
+  /** Monta o XML (sem assinatura) com a série e o número atuais. */
+  protected function montarXml(): void
   {
-    $errors = $this->nfeErrors();
-    $exceptionMessage = $this->publicEmissionExceptionMessage($exception, $stage);
+    $this->nfe = new Make(10);
+    $this->gerarCodigoNumerico();
+    $this->montaChave();
 
-    if ($exceptionMessage !== '') {
-      $errors[] = $exceptionMessage;
+    $std = new stdClass();
+    $std->versao = '4.00';
+    $this->nfe->taginfNFe($std);
+    $this->nfe->tagide($this->generateIdeData($this->data));
+    $this->nfe->tagemit($this->generateDataCompany());
+    $this->nfe->tagenderEmit($this->generateDataAddress());
+    $this->nfe->tagdest($this->generateClientData($this->data));
+    $this->nfe->tagenderDest($this->generateClientAddressData($this->data['cliente']['endereco']));
+
+    $fretes = $this->freteDosItens();
+    foreach ($this->produtos as $index => $produto) {
+      $produto['frete'] = $fretes[$index] ?? 0.0;
+
+      $this->baseCalculo = max(
+        0,
+        FiscalMath::itemTotal($produto['quantidade'], $produto['valor'])
+        - FiscalMath::money($produto['desconto'] ?? 0)
+        + $produto['frete']
+        + FiscalMath::money($produto['outras_despesas'] ?? 0)
+      );
+      $this->origem = $produto['origem'];
+
+      $this->nfe->tagprod($this->generateProductData($produto, $index + 1));
+
+      if (isset($produto['informacoes_adicionais']) && !empty($produto['informacoes_adicionais'])) {
+        $this->nfe->taginfAdProd($this->generateProdutoInfoAdicional($produto, $index + 1));
+      }
+
+      $this->processarImpostosProduto($produto, $index);
+
+      $this->nfe->tagimposto($this->generateImpostoData($produto, $index + 1));
+      $this->totalImpostoProduto = 0;
     }
 
-    if ($errors === []) {
-      $errors[] = "Falha na etapa: {$stage}.";
+    // Totais calculados pela NFePHP a partir dos itens já arredondados:
+    // vProd, vFrete, vDesc, vOutro, ICMS/ST/FCP, IPI, PIS/COFINS e vNF.
+    $this->nfe->tagICMSTot(new stdClass());
+
+    if (isset($this->data['observacao']) && !empty(trim($this->data['observacao']))) {
+      $this->nfe->taginfAdic($this->generateIcmsInfo($this->data));
     }
 
-    return array_values(array_unique($errors));
+    foreach ($this->referencedNfeKeys($this->data) as $referencia) {
+      $this->nfe->tagrefNFe($this->generateReferencia($referencia));
+    }
+
+    $this->nfe->taginfRespTec($this->generateResponsavelTecnico());
+    $this->nfe->tagtransp($this->generateFreteData($this->data));
+
+    if ($this->modalidadeFrete !== 9 && isset($this->data['transportadora'])) {
+      $this->nfe->tagtransporta($this->generateTransportadoraData($this->data['transportadora']));
+
+      if (isset($this->data['transportadora']['veiculo'])) {
+        $this->nfe->tagveicTransp($this->generateVeiculoData($this->data['transportadora']['veiculo']));
+      }
+    }
+
+    $this->nfe->tagvol($this->generateVolumeData($this->data));
+
+    $this->nfe->tagpag($this->generateFaturaData());
+    $autXml = $this->generateAutXMLData($this->data);
+    if ($autXml !== null) {
+      $this->nfe->tagautXML($autXml);
+    }
+
+    foreach ($this->pagamentos as $pagamento) {
+      $this->nfe->tagdetPag($this->generatePagamentoData($pagamento));
+    }
+
+    $this->currentXML = $this->nfe->getXML();
+
+    if ($this->currentXML === '' || $this->nfeErrors() !== []) {
+      throw new \InvalidArgumentException('O XML da NF-e não pôde ser gerado com os dados informados.');
+    }
+    $this->currentChave = $this->nfe->getChave();
   }
 
-  protected function publicEmissionExceptionMessage(\Throwable $exception, string $stage): string
+  /**
+   * Frete de cada item: o informado por produto ou o total_frete rateado pelo
+   * valor dos itens, em centavos, sem sobra nem falta.
+   *
+   * @return array<int, float>
+   */
+  protected function freteDosItens(): array
   {
-    $message = trim(preg_replace('/\s+/', ' ', $exception->getMessage()) ?? '');
-
-    if ($stage === 'assinatura digital') {
-      return 'Não foi possível assinar o XML. Verifique a validade, o arquivo e a senha do certificado digital da empresa.';
+    $explicit = [];
+    $weights = [];
+    foreach ($this->produtos as $index => $produto) {
+      $explicit[$index] = FiscalMath::money($produto['frete'] ?? 0);
+      $weights[$index] = FiscalMath::itemTotal($produto['quantidade'], $produto['valor']);
     }
 
-    if (preg_match('/could not load PEM client certificate|bad end line/i', $message)) {
-      return 'O PFX foi lido, mas o certificado PEM temporário usado na conexão com a SEFAZ ficou malformado.';
+    if (array_sum($explicit) > 0) {
+      return $explicit;
     }
 
-    if (preg_match('/certific|certificate|private key|openssl|pfx|pkcs/i', $message)) {
-      return 'Não foi possível usar o certificado digital da empresa. Verifique o arquivo, a senha e a validade.';
-    }
-
-    if (preg_match('/timed? out|timeout|could not resolve|connection refused|failed to connect|curl|soap|webservice/i', $message)) {
-      return 'Não foi possível conectar ao serviço da SEFAZ. Tente novamente e verifique a disponibilidade do autorizador.';
-    }
-
-    if (preg_match('/SQLSTATE|PDO|password|senha|secret|BEGIN [A-Z ]*PRIVATE KEY|Stack trace/i', $message)) {
-      return "Falha interna na etapa: {$stage}.";
-    }
-
-    if ($message !== '' && !str_contains($message, '<NFe') && mb_strlen($message) <= 500) {
-      return $message;
-    }
-
-    return "Falha na etapa: {$stage}.";
-  }
-
-  protected function logEmissionException(\Throwable $exception, string $stage): void
-  {
-    error_log(sprintf(
-      '[NF-e][%s] %s: %s em %s:%d',
-      $stage,
-      get_class($exception),
-      $exception->getMessage(),
-      $exception->getFile(),
-      $exception->getLine()
-    ));
+    return FiscalMath::allocate($this->data['total_frete'] ?? 0, $weights);
   }
 
   /**
@@ -891,13 +846,11 @@ abstract class BaseFiscalController
 
       $response = $this->tools->sefazCancela($emissao->chave, $data['justificativa'], $emissao->protocolo);
       $stdCl = new Standardize();
-      $std = $stdCl->toStd($response);
+      $result = $this->sefazEventResult($stdCl->toStd($response));
 
-      if ($std->cStat == 128 || $std->cStat == 135) {
+      if (in_array($result->cStat, self::CANCEL_SUCCESS_STATUSES, true)) {
         $xmlProtocolado = Complements::toAuthorize($this->tools->lastRequest, $response);
-        $std = new Standardize($xmlProtocolado);
-        $obj = $std->toStd();
-        $protocoloCancelamento = $obj->retEvento->infEvento->nProt;
+        $protocoloCancelamento = $result->nProt;
 
         $danfe = new Danfe($emissao->xml);
         $danfe->setCancelFlag(true);
@@ -923,7 +876,8 @@ abstract class BaseFiscalController
       } else {
         JsonResponse::send([
           "status" => "error",
-          "message" => "Erro ao cancelar: " . $std->xMotivo
+          "codigo" => $result->cStat,
+          "message" => "Erro ao cancelar: " . $result->xMotivo
         ], 422);
       }
     } catch (\RuntimeException $e) {
@@ -986,13 +940,13 @@ abstract class BaseFiscalController
     $response = $this->tools->sefazCCe($chaveNFe, $correcao, $grupoCorrecao);
 
     $stdCl = new Standardize();
-    $std = $stdCl->toStd($response);
+    $result = $this->sefazEventResult($stdCl->toStd($response));
 
-    if (!in_array($std->cStat, ['135', '136', '128'])) {
+    if (!in_array($result->cStat, self::CCE_SUCCESS_STATUSES, true)) {
       JsonResponse::send([
         'error' => 'Erro ao processar CC-e',
-        'codigo' => $std->cStat,
-        'motivo' => $std->xMotivo
+        'codigo' => $result->cStat,
+        'motivo' => $result->xMotivo
       ], 422);
       return;
     }
@@ -1003,7 +957,7 @@ abstract class BaseFiscalController
     $emissoesModel->setSequencia_cc($grupoCorrecao);
     $emissoesModel->update();
 
-    $protocolo = isset($std->retEvento->infEvento->nProt) ? $std->retEvento->infEvento->nProt : '';
+    $protocolo = $result->nProt;
 
     // Gera o PDF da Carta de Correção
     try {
@@ -1057,39 +1011,13 @@ abstract class BaseFiscalController
     }
   }
 
-  // ==================== MÉTODOS DE CONFIGURAÇÃO ====================
-
-  protected function setConfig()
-  {
-    $config = [
-      "atualizacao" => date('Y-m-d H:i:s'),
-      "tpAmb"       => $this->ambiente,
-      "razaosocial" => $this->company->getRazao_social(),
-      "siglaUF"     => $this->company->getUf(),
-      "cnpj"        => $this->company->getCnpj(),
-      // "schemes"     => "PL_009_V4",
-      "schemes"     => "PL_010_V1.30",
-      "versao"      => '4.00',
-      "CSC"         => $this->csc,
-      "CSCid"       => $this->csc_id,
-      "proxyConf"   => [
-        "proxyIp"   => "",
-        "proxyPort" => "",
-        "proxyUser" => "",
-        "proxyPass" => ""
-      ]
-    ];
-
-    return $config;
-  }
-
   protected function generateIdeData($data)
   {
     $ufCliente = $data['cliente']['endereco']['uf'];
 
     $std = new stdClass();
     $std->cUF = $this->company->getCodigo_uf();
-    $std->cNF = str_pad((date('Y') . 100), 8, '0', STR_PAD_LEFT);
+    $std->cNF = $this->codigoNumerico();
     $std->natOp = isset($data['operacao']) ? $data['operacao'] : 'VENDA DE MERCADORIA';
     $std->mod = $this->mod;
     $std->serie = $this->serie;
@@ -1116,6 +1044,11 @@ abstract class BaseFiscalController
     $std->verProc = 1;
     $std->dhCont = null;
     $std->xJust = null;
+
+    if (in_array((int) $this->modo_emissao, [6, 7], true)) {
+      $std->dhCont = $this->dataContingencia ?? $this->dataEmissao;
+      $std->xJust = trim((string) ($data['justificativa_contingencia'] ?? ''));
+    }
 
     return $std;
   }
@@ -1152,42 +1085,29 @@ abstract class BaseFiscalController
 
   protected function generateClientData($data)
   {
+    // A NF-e sempre identifica o destinatário com o documento real informado:
+    // nunca um CPF zerado ou gerado.
+    $cliente = $data['cliente'] ?? null;
+    if (!is_array($cliente) || UtilsController::soNumero((string) ($cliente['documento'] ?? '')) === '') {
+      throw new \InvalidArgumentException('cliente.documento: a NF-e exige o CPF ou CNPJ do destinatário.');
+    }
+
     $std = new stdClass();
+    $std->xNome = mb_substr((string) $cliente['nome'], 0, 60);
 
-    if (isset($data['cliente']) && !empty($data['cliente'])) {
-      $cliente = $data['cliente'];
+    if (strtoupper(trim((string) $cliente['tipo_documento'])) === 'CPF') {
+      $std->CPF = UtilsController::soNumero($cliente['documento']);
+      $std->indIEDest = $this->indIEDest;
+      return $std;
+    }
 
-      if (strtoupper($cliente['nome']) === 'CONSUMIDOR FINAL') {
-        $std->xNome = "Consumidor Final";
-        $std->CPF = '00000000000';
-        $std->indIEDest = 9;
-        return $std;
-      }
+    $std->CNPJ = UtilsController::soNumero($cliente['documento']);
 
-      $std->xNome = substr($cliente['nome'], 0, 60);
+    $ieInfo = $this->resolveIndIEDest($cliente);
+    $std->indIEDest = $ieInfo['indIEDest'];
 
-      if ($cliente['tipo_documento'] === 'CPF') {
-        $std->CPF = UtilsController::soNumero($cliente['documento']);
-        $std->indIEDest = $this->indIEDest;
-        return $std;
-      }
-
-      $std->CNPJ = UtilsController::soNumero($cliente['documento']);
-
-      $ieInfo = $this->resolveIndIEDest($cliente);
-      $std->indIEDest = $ieInfo['indIEDest'];
-
-      // if ($ieInfo['indIEDest'] === 1 && !empty($ieInfo['IE'])) {
-      //   $std->IE = $ieInfo['IE'];
-      // }
-
-      if (isset($cliente['inscricao_estadual'])) {
-        $std->IE = $cliente['inscricao_estadual'];
-      }
-    } else {
-      $std->xNome = "Consumidor Final";
-      $std->CPF = (new UtilsController)->gerarCpfValido();
-      $std->indIEDest = 9;
+    if (isset($cliente['inscricao_estadual'])) {
+      $std->IE = $cliente['inscricao_estadual'];
     }
 
     return $std;
@@ -1292,25 +1212,26 @@ abstract class BaseFiscalController
     $std->CFOP = $produto['cfop'];
     $std->uCom = $produto['unidade'];
     $std->qCom = $produto['quantidade'];
-    $std->vUnCom = number_format($produto['valor'], 2, ".", "");
-    $std->vProd = number_format($produto['valor'] * $produto['quantidade'], 2, ".", "");
+    // Valor unitário com até 10 casas (a NFePHP formata): arredondar para 2
+    // faria vProd divergir de qCom × vUnCom.
+    $std->vUnCom = (float) $produto['valor'];
+    $std->vProd = number_format(FiscalMath::itemTotal($produto['quantidade'], $produto['valor']), 2, '.', '');
     $std->cEANTrib = $produto['ean'];
     $std->uTrib = $produto['unidade'];
     $std->qTrib = $produto['quantidade'];
-    $std->vUnTrib = number_format($produto['valor'], 2, ".", "");
+    $std->vUnTrib = (float) $produto['valor'];
     $std->indTot = 1;
 
     if (isset($produto['frete']) && $produto['frete'] > 0) {
-      $std->vFrete = number_format($produto['frete'], 2, ".", "");
+      $std->vFrete = number_format(FiscalMath::money($produto['frete']), 2, '.', '');
     }
 
     if (isset($produto['desconto']) && $produto['desconto'] > 0) {
-      $std->vDesc = number_format($produto['desconto'], 2, ".", "");
+      $std->vDesc = number_format(FiscalMath::money($produto['desconto']), 2, '.', '');
     }
 
     if (isset($produto['outras_despesas']) && $produto['outras_despesas'] > 0) {
-      $std->vOutro = number_format($produto['outras_despesas'], 2, ".", "");
-      $this->totalOutrasDespesas += floatval($produto['outras_despesas']);
+      $std->vOutro = number_format(FiscalMath::money($produto['outras_despesas']), 2, '.', '');
     }
 
     return $std;
@@ -1379,62 +1300,6 @@ abstract class BaseFiscalController
 
   // ==================== MÉTODOS DE TOTALIZAÇÃO ====================
 
-  protected function generateIcmsTot($data)
-  {
-    $std = new stdClass();
-    $std->vBC = number_format($this->baseTotalIcms, 2, ".", "");
-    $std->vICMS = number_format($this->totalIcms, 2, ".", "");
-    $std->vICMSDeson = 0.00;
-    $std->vFCP = 0.00;
-    $std->vBCST = 0.00;
-    $std->vST = 0.00;
-    $std->vFCPST = 0.00;
-    $std->vFCPSTRet = 0.00;
-    $std->vProd = number_format($this->total_produtos, 2, ".", "");
-
-    $totalProdutos = floatval($this->total_produtos);
-
-    $std->vFrete = $this->totalFrete;
-    $std->vSeg = 0.00;
-    $std->vDesc = number_format($this->totalDesconto, 2, ".", "");
-    $std->vII = 0.00;
-    $std->vIPI = number_format($this->totalIPI, 2, ".", "");
-    $std->vIPIDevol = 0.00;
-    $std->vPIS = $this->totalPIS;
-    $std->vCOFINS = $this->totalCOFINS;
-    $std->vOutro = $this->totalOutrasDespesas;
-    $std->vNF = number_format(
-      $totalProdutos - $this->totalDesconto + $this->totalFrete + $this->totalOutrasDespesas,
-      2,
-      ".",
-      ""
-    );
-    $std->vTotTrib = number_format($this->totalImposto, 2, ".", "");
-
-    return $std;
-  }
-
-  protected function generateNFTotal()
-  {
-    $std = new stdClass();
-
-    $std->vBCIBSCBS = number_format($this->baseIBS, 2, ".", "");
-
-    // IBS
-    $std->vIBSUF = number_format($this->totalIBSUF, 2, ".", "");
-    $std->vIBSMun = number_format($this->totalIBSMun, 2, ".", "");
-    $std->vIBS = number_format($this->totalIBS, 2, ".", "");
-
-    // CBS
-    $std->vCBS = number_format($this->totalCBS, 2, ".", "");
-
-    // créditos
-    $std->vCredPres = "0.00";
-    $std->vCredPresCondSus = "0.00";
-
-    return $std;
-  }
-
   protected function generateIcmsInfo($data)
   {
     $std = new stdClass();
@@ -1486,58 +1351,26 @@ abstract class BaseFiscalController
     return $std;
   }
 
-  protected function generateFaturaData()
-  {
-    $std = new stdClass();
-    if (!$this->isNoPayment() && (float) ($this->data['troco'] ?? 0) > 0) {
-      $std->vTroco = number_format((float) $this->data['troco'], 2, '.', '');
-    }
-
-    return $std;
-  }
-
-  protected function generatePagamentoData($pagamento)
-  {
-    $std = new stdClass();
-    $paymentCode = str_pad((string) ($pagamento['tPag'] ?? ''), 2, '0', STR_PAD_LEFT);
-    if ($paymentCode === '90' || (int) ($this->data['finalidade'] ?? 1) === 4) {
-      $std->tPag = '90';
-      $std->vPag = '0.00';
-    } else {
-      if (isset($pagamento['indPag']) && in_array((int) $pagamento['indPag'], [0, 1], true)) {
-        $std->indPag = (int) $pagamento['indPag'];
-      }
-      $std->tPag = $paymentCode;
-      $std->vPag = number_format($pagamento['valorpago'], 2, ".", "");
-
-      if (in_array($std->tPag, ['03', '04', '17', '3', '4', '17', 3, 4, 17])) {
-        $std->tpIntegra = 2;
-        $std->CNPJPag = "00000000000191";
-        $std->tBand = "99";
-        $std->cAut = "000000";
-      }
-    }
-
-    return $std;
-  }
-
-  protected function isNoPayment(): bool
-  {
-    return count($this->pagamentos) === 1
-      && str_pad((string) ($this->pagamentos[0]['tPag'] ?? ''), 2, '0', STR_PAD_LEFT) === '90';
-  }
-
   protected function generateResponsavelTecnico()
   {
     return UtilsController::technicalResponsible();
   }
 
-  protected function generateAutXMLData($data)
+  /**
+   * Terceiro autorizado a baixar o XML (autXML): só quando o payload informa
+   * cnpj_consulta ou a instalação define AUTXML_CNPJ_PADRAO. Sem isso, nenhum
+   * CNPJ de terceiro recebe acesso às notas.
+   */
+  protected function generateAutXMLData($data): ?stdClass
   {
+    $cnpj = UtilsController::soNumero((string) ($data['cnpj_consulta'] ?? UtilsController::environment('AUTXML_CNPJ_PADRAO', '')));
+    if ($cnpj === '') {
+      return null;
+    }
+
     $std = new stdClass();
-    $std->CNPJ = isset($data['cnpj_consulta'])
-      ? UtilsController::soNumero($data['cnpj_consulta'])
-      : UtilsController::environment('AUTXML_CNPJ_PADRAO', '13937073000156');
+    $std->CNPJ = $cnpj;
+
     return $std;
   }
 
@@ -1554,87 +1387,13 @@ abstract class BaseFiscalController
       $this->serie,
       $this->numero,
       $this->modo_emissao,
-      str_pad((date('Y') . $this->numero), 8, '0', STR_PAD_LEFT)
+      $this->codigoNumerico()
     );
-  }
-
-  protected function atualizaNumero()
-  {
-    if ((int) $this->ambiente === 1) {
-      $this->company->setNumero_nfe(intval($this->numero) + 1);
-      $this->company->update([
-        "numero_nfe" => $this->company->getNumero_nfe()
-      ]);
-    } else {
-      $this->company->setNumero_nfe_homologacao(intval($this->numero) + 1);
-      $this->company->update([
-        "numero_nfe_homologacao" => $this->company->getNumero_nfe_homologacao()
-      ]);
-    }
-  }
-
-  protected function conexaoSefaz()
-  {
-    try {
-      $resp_status = $this->tools->sefazStatus(strtoupper($this->company->getUf()), $this->ambiente);
-      $stdCl = new Standardize($resp_status);
-
-      $cStatus = $stdCl->toStd()->cStat;
-      if ($cStatus === '107') {
-        return true;
-      }
-
-      return false;
-    } catch (\Exception $e) {
-      return false;
-    }
-  }
-
-  // ==================== MÉTODOS DE PROCESSAMENTO DE RETORNO ====================
-
-  protected function processarEmissao($std)
-  {
-    if (isset($std->protNFe)) {
-      $this->currentChave = $std->protNFe->infProt->chNFe;
-      $this->numeroProtocolo = $std->protNFe->infProt->nProt;
-    }
-
-    if (isset($std->chNFe)) {
-      $this->currentChave = $std->chNFe;
-    }
-
-    if (isset($std->nProt)) {
-      $this->numeroProtocolo = $std->nProt;
-    }
-
-    $this->currentXML = Complements::toAuthorize($this->currentXML, $this->response);
-
-    $danfe = new Danfe($this->currentXML);
-    $danfe->setDefaultFont('arial');
-    $danfe->creditsIntegratorFooter('Estoque Premium - Sistema de Gestão Comercial');
-    $this->currentPDF = $danfe->render();
-    UtilsController::uploadXml($this->currentXML, $this->currentChave);
-    $link = UtilsController::uploadPdf($this->currentPDF, $this->currentChave);
-
-    $this->atualizaNumero();
-    $this->salvaEmissao();
-
-    JsonResponse::send([
-      "chave" => $this->currentChave,
-      "avisos" => $this->warnings,
-      "protocolo" => $this->numeroProtocolo,
-      "link" => UtilsController::publicUrl($link),
-      "xml" => $this->currentXML,
-      "pdf" => base64_encode($this->currentPDF)
-    ]);
   }
 
   protected function processarPreview()
   {
-    $danfe = new Danfe($this->currentXML);
-    $danfe->setDefaultFont('arial');
-    $danfe->creditsIntegratorFooter('Estoque Premium - Sistema de Gestão Comercial');
-    $this->currentPDF = $danfe->render();
+    $this->currentPDF = DocumentPdf::render($this->documentType(), $this->currentXML);
     UtilsController::uploadXmlPreview($this->currentXML, $this->currentChave);
     $link = UtilsController::uploadPdfPreview($this->currentPDF, $this->currentChave . uniqid());
     JsonResponse::send([
@@ -1645,21 +1404,6 @@ abstract class BaseFiscalController
       "xml" => $this->currentXML,
       "pdf" => base64_encode($this->currentPDF)
     ]);
-  }
-
-  protected function salvaEmissao()
-  {
-    $newEmissao = new EmissoesModel();
-
-    $newEmissao->setChave($this->currentChave);
-    $newEmissao->setNumero($this->numero);
-    $newEmissao->setSerie($this->serie);
-    $newEmissao->setEmpresa($this->company->getCnpj());
-    $newEmissao->setXml($this->currentXML);
-    $newEmissao->setPdf(base64_encode($this->currentPDF));
-    $newEmissao->setTipo('NFE');
-    $newEmissao->setProtocolo($this->numeroProtocolo);
-    $newEmissao->create();
   }
 
   // ==================== GETTERS E SETTERS ====================
@@ -1705,14 +1449,5 @@ abstract class BaseFiscalController
     $emissoesEventosModel->setXml($data['xml']);
     $emissoesEventosModel->setProtocolo($data['protocolo']);
     $emissoesEventosModel->create();
-  }
-
-  protected function rateioFrete($produtoValor, $totalProdutos, $valorFrete)
-  {
-    if ($totalProdutos == 0) {
-      return 0;
-    }
-
-    return ($produtoValor / $totalProdutos) * $valorFrete;
   }
 }

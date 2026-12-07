@@ -6,10 +6,14 @@ use App\Controllers\CompanyController;
 use App\Controllers\CupomFiscalController;
 use App\Controllers\EmissoesEventosController;
 use App\Controllers\Fiscal\CRT1Controller;
+use App\Controllers\FiscalController;
 use App\Controllers\Fiscal\NotaServicoController;
 use App\Controllers\UtilsController;
 use App\Http\HttpException;
 use App\Models\Concerns\FindsByFilters;
+use App\Services\Fiscal\FiscalMath;
+use App\Services\Fiscal\PendingEmissionResolver;
+use App\Services\Fiscal\FiscalSequence;
 use App\Services\CompanyLogoStorage;
 
 final class TestFilterModel
@@ -239,13 +243,13 @@ $test('gera identificador DPS determinístico', static function () use ($assertS
     $assertSame('DPS130260311234567800019000001000000000000015', $id);
 });
 
-$test('rateia frete proporcionalmente', static function () use ($assertSame): void {
-    $controller = (new ReflectionClass(CRT1Controller::class))->newInstanceWithoutConstructor();
-    $method = new ReflectionMethod(CRT1Controller::class, 'rateioFrete');
-    $method->setAccessible(true);
-
-    $assertSame(5.0, $method->invoke($controller, 50, 100, 10));
-    $assertSame(0, $method->invoke($controller, 50, 0, 10));
+$test('rateia frete em centavos sem perder nem sobrar', static function () use ($assertSame): void {
+    $assertSame(['a' => 3.34, 'b' => 3.33, 'c' => 3.33], FiscalMath::allocate(10, ['a' => 1, 'b' => 1, 'c' => 1]));
+    $assertSame([0 => 5.0, 1 => 5.0], FiscalMath::allocate(10, [50, 50]));
+    $assertSame([0 => 0.0, 1 => 0.0], FiscalMath::allocate(0, [50, 50]));
+    $assertSame(10.0, array_sum(FiscalMath::allocate(10, [1, 2, 3, 4, 5, 6, 7])));
+    $assertSame(1.11, FiscalMath::itemTotal('3', '0.37'));
+    $assertSame(0.29, FiscalMath::itemTotal(0.1, 2.85));
 });
 
 $test('total IBS não inclui produto nem CBS', static function () use ($assertSame): void {
@@ -837,6 +841,374 @@ $test('lote síncrono com uma NFC-e encaminha infProt com cStat', static functio
 
     $assertSame(1, count($controller->received));
     $assertSame('100', $controller->received[0]->cStat);
+});
+
+$test('cancelamento e CC-e da NF-e não passam pela validação de emissão', static function () use ($assertSame, $assertTrue): void {
+    $cancelPayload = [
+        'cnpj' => '12345678000195',
+        'chave' => str_repeat('1', 44),
+        'justificativa' => 'Cancelamento por erro de digitação no pedido',
+    ];
+
+    $controller = (new ReflectionClass(FiscalController::class))->newInstanceWithoutConstructor();
+    foreach (['data' => $cancelPayload, 'crt' => 1] as $propertyName => $value) {
+        $property = new ReflectionProperty(FiscalController::class, $propertyName);
+        $property->setAccessible(true);
+        $property->setValue($controller, $value);
+    }
+    $handler = new ReflectionMethod(FiscalController::class, 'handler');
+    $handler->setAccessible(true);
+
+    // Sem payload (caminho de cancelamento e CC-e) o handler é criado sem validar a emissão.
+    $assertTrue($handler->invoke($controller) instanceof CRT1Controller);
+
+    // Com o payload de cancelamento (caminho da emissão) a validação de NF-e continua valendo.
+    try {
+        $handler->invoke($controller, $cancelPayload);
+        throw new RuntimeException('A emissão deveria rejeitar um payload sem produtos.');
+    } catch (HttpException $exception) {
+        $assertSame(422, $exception->status());
+    }
+});
+
+$test('resultado de evento usa o cStat do infEvento, não o 128 do lote', static function () use ($assertSame): void {
+    $controller = (new ReflectionClass(CRT1Controller::class))->newInstanceWithoutConstructor();
+    $read = new ReflectionMethod(CRT1Controller::class, 'sefazEventResult');
+    $read->setAccessible(true);
+
+    $rejected = $read->invoke($controller, (object) [
+        'cStat' => '128',
+        'xMotivo' => 'Lote de evento processado',
+        'retEvento' => (object) ['infEvento' => (object) ['cStat' => '573', 'xMotivo' => 'Rejeição: Duplicidade de evento']],
+    ]);
+    $assertSame(573, $rejected->cStat);
+    $assertSame('Rejeição: Duplicidade de evento', $rejected->xMotivo);
+    $assertSame(false, in_array($rejected->cStat, [135, 155], true));
+
+    $accepted = $read->invoke($controller, (object) [
+        'cStat' => '128',
+        'retEvento' => [(object) ['infEvento' => (object) ['cStat' => '135', 'xMotivo' => 'Evento registrado', 'nProt' => '113260000000001']]],
+    ]);
+    $assertSame(135, $accepted->cStat);
+    $assertSame('113260000000001', $accepted->nProt);
+
+    $batchRejected = $read->invoke($controller, (object) ['cStat' => '215', 'xMotivo' => 'Rejeição: Falha no schema XML']);
+    $assertSame(215, $batchRejected->cStat);
+    $assertSame('', $batchRejected->nProt);
+});
+
+$fakeCompany = static function (array $overrides = []): object {
+    return new class ($overrides) {
+        private array $values;
+
+        public function __construct(array $overrides)
+        {
+            $this->values = $overrides + [
+                'Id' => 1,
+                'Cnpj' => '01272713000177',
+                'Razao_social' => 'EMPRESA TESTE LTDA',
+                'Nome_fantasia' => 'EMPRESA TESTE',
+                'Inscricao_estadual' => '062000004',
+                'Inscricao_municipal' => '',
+                'Cnae' => '',
+                'Crt' => 1,
+                'Logradouro' => 'RUA TESTE',
+                'Numero' => '100',
+                'Bairro' => 'CENTRO',
+                'Codigo_municipio' => '1302603',
+                'Cidade' => 'Manaus',
+                'Uf' => 'AM',
+                'Codigo_uf' => '13',
+                'Cep' => '69000000',
+                'Telefone' => '(92) 3333-4444',
+                'Email' => 'teste@example.com',
+                'Situacao_tributaria' => '102',
+                'Tpamb' => 2,
+            ];
+        }
+
+        public function __call(string $method, array $arguments)
+        {
+            return $this->values[substr($method, 3)] ?? null;
+        }
+    };
+};
+
+$nfePayload = static function (array $overrides = []): array {
+    return array_replace_recursive([
+        'cnpj' => '01272713000177',
+        'cfop' => '5102',
+        'operacao' => 'VENDA DE MERCADORIA',
+        'finalidade' => 1,
+        'consumidor_final' => 'S',
+        'cliente' => [
+            'nome' => 'CLIENTE TESTE',
+            'tipo_documento' => 'CPF',
+            'documento' => '52998224725',
+            'endereco' => [
+                'logradouro' => 'RUA A', 'numero' => '1', 'bairro' => 'CENTRO',
+                'codigo_municipio' => '1302603', 'municipio' => 'Manaus', 'uf' => 'AM', 'cep' => '69000000',
+            ],
+        ],
+        'produtos' => [
+            ['codigo' => '1', 'ean' => 'SEM GTIN', 'descricao' => 'PRODUTO A', 'ncm' => '84295199', 'cfop' => '5102',
+             'unidade' => 'UN', 'quantidade' => 3, 'valor' => 1.2345678, 'total' => 3.70, 'origem' => 0, 'cst_icms' => '102'],
+            ['codigo' => '2', 'ean' => 'SEM GTIN', 'descricao' => 'PRODUTO B', 'ncm' => '84295199', 'cfop' => '5102',
+             'unidade' => 'UN', 'quantidade' => 1, 'valor' => 6.30, 'total' => 6.30, 'origem' => 0, 'cst_icms' => '102'],
+        ],
+        'total' => 10.00,
+        'total_frete' => 1.00,
+        'pagamentos' => [['codigo' => '03', 'valorpago' => 11.00]],
+    ], $overrides);
+};
+
+$nfeBuilder = static function (array $payload, array $payments, object $company): object {
+    $controller = new class extends CRT1Controller {
+        public function __construct()
+        {
+        }
+
+        public function configure(array $data, array $payments, object $company): void
+        {
+            $this->data = $data;
+            $this->produtos = $data['produtos'];
+            $this->pagamentos = $payments;
+            $this->company = $company;
+            $this->serie = 1;
+            $this->numero = 4321;
+            $this->ambiente = 2;
+            $this->modo_emissao = 1;
+            $this->dataEmissao = '2026-12-07T10:00:00-04:00';
+            $this->tipoCliente = $data['cliente']['tipo_documento'] === 'CPF' ? 'PF' : 'PJ';
+            $this->indIEDest = 9;
+        }
+
+        public function build(): string
+        {
+            $this->montarXml();
+
+            return (string) $this->currentXML;
+        }
+
+        public function key(): string
+        {
+            return (string) $this->currentChave;
+        }
+
+        public function validateContract(array $data): void
+        {
+            $this->validateEmissionData($data);
+        }
+    };
+    $controller->configure($payload, $payments, $company);
+
+    return $controller;
+};
+
+$validationTags = static function (callable $callback): array {
+    try {
+        $callback();
+    } catch (HttpException $exception) {
+        return $exception->context()['error_tags'] ?? [];
+    }
+
+    return [];
+};
+
+$hasTag = static fn(array $tags, string $needle): bool => (bool) array_filter($tags, static fn($tag) => str_contains((string) $tag, $needle));
+
+$test('NF-e completa: vUnCom com 10 casas, cNF aleatório na chave, totais e frete rateado', static function () use ($assertSame, $assertTrue, $fakeCompany, $nfePayload, $nfeBuilder): void {
+    $payment = ['indPag' => 0, 'tPag' => '03', 'valorpago' => 11.00, 'cnpj_credenciadora' => '01425787000104', 'bandeira' => '01', 'autorizacao' => 'A1B2C3'];
+    $controller = $nfeBuilder($nfePayload(), [$payment], $fakeCompany());
+    $xml = $controller->build();
+    $dom = new DOMDocument();
+    $dom->loadXML($xml);
+    $text = static fn(string $tag, int $index = 0): string => (string) $dom->getElementsByTagName($tag)->item($index)?->nodeValue;
+
+    $assertSame('1.2345678000', $text('vUnCom'));
+    $assertSame('3.70', $text('vProd'));
+    $cnf = $text('cNF');
+    $assertTrue((bool) preg_match('/^\d{8}$/', $cnf), 'cNF deve ter 8 dígitos.');
+    $assertTrue($cnf !== '02026100' && (int) $cnf !== 4321, 'cNF não pode ser fixo nem igual ao nNF.');
+    $key = $controller->key();
+    $assertSame(44, strlen($key));
+    $assertSame($cnf, substr($key, 35, 8));
+    $assertSame('NFe' . $key, $dom->getElementsByTagName('infNFe')->item(0)->getAttribute('Id'));
+
+    // Frete de 1,00 rateado em centavos pelo valor dos itens (3,70 e 6,30).
+    $assertSame('0.37', $text('vFrete', 0));
+    $assertSame('0.63', $text('vFrete', 1));
+    $icmsTot = $dom->getElementsByTagName('ICMSTot')->item(0);
+    $tot = static fn(string $tag): string => (string) $icmsTot->getElementsByTagName($tag)->item(0)?->nodeValue;
+    $assertSame('10.00', $tot('vProd'));
+    $assertSame('1.00', $tot('vFrete'));
+    $assertSame('11.00', $tot('vNF'));
+
+    // Cartão: integração não integrada com credenciadora, bandeira e autorização.
+    $assertSame('2', $text('tpIntegra'));
+    $card = $dom->getElementsByTagName('card')->item(0);
+    $assertSame('01425787000104', (string) $card->getElementsByTagName('CNPJ')->item(0)?->nodeValue);
+    $assertSame('01', $text('tBand'));
+    $assertSame('A1B2C3', $text('cAut'));
+
+    // Sem cnpj_consulta nem AUTXML_CNPJ_PADRAO não há autXML.
+    $assertSame(0, $dom->getElementsByTagName('autXML')->length);
+    $assertSame('52998224725', (string) $dom->getElementsByTagName('dest')->item(0)->getElementsByTagName('CPF')->item(0)?->nodeValue);
+});
+
+$test('cartão sem detalhes informa apenas tpIntegra', static function () use ($assertSame, $assertTrue, $fakeCompany, $nfePayload, $nfeBuilder): void {
+    $controller = $nfeBuilder($nfePayload(), [['indPag' => 0, 'tPag' => '04', 'valorpago' => 11.00]], $fakeCompany());
+    $dom = new DOMDocument();
+    $dom->loadXML($controller->build());
+
+    $assertSame('2', (string) $dom->getElementsByTagName('tpIntegra')->item(0)?->nodeValue);
+    $assertSame(0, $dom->getElementsByTagName('tBand')->length);
+    $assertSame(0, $dom->getElementsByTagName('cAut')->length);
+    $card = $dom->getElementsByTagName('card')->item(0);
+    $assertSame(0, $card ? $card->getElementsByTagName('CNPJ')->length : 0);
+});
+
+$test('validação da NF-e: cliente sem documento, modo de emissão, contingência e cartão', static function () use ($assertTrue, $assertSame, $fakeCompany, $nfePayload, $nfeBuilder, $validationTags, $hasTag): void {
+    $controller = $nfeBuilder($nfePayload(), [], $fakeCompany());
+
+    $tags = $validationTags(fn() => $controller->validateContract($nfePayload(['cliente' => ['documento' => '']])));
+    $assertTrue($hasTag($tags, 'cliente.documento'), 'NF-e deve exigir o documento do destinatário.');
+
+    $tags = $validationTags(fn() => $controller->validateContract($nfePayload(['modoEmissao' => 2])));
+    $assertTrue($hasTag($tags, 'modoEmissao'), 'modoEmissao 2 deveria ser rejeitado.');
+
+    $tags = $validationTags(fn() => $controller->validateContract($nfePayload(['modoEmissao' => 7])));
+    $assertTrue($hasTag($tags, 'justificativa_contingencia'), 'Contingência SVC exige justificativa.');
+
+    $tags = $validationTags(fn() => $controller->validateContract($nfePayload(['modoEmissao' => 7, 'justificativa_contingencia' => 'SEFAZ AM fora do ar desde as 9h'])));
+    $assertSame(false, $hasTag($tags, 'justificativa_contingencia'));
+
+    $tags = $validationTags(fn() => $controller->validateContract($nfePayload([
+        'pagamentos' => [['codigo' => '03', 'valorpago' => 11.00, 'cnpj_credenciadora' => '123', 'bandeira' => 'XX']],
+    ])));
+    $assertTrue($hasTag($tags, 'cnpj_credenciadora'), 'CNPJ da credenciadora inválido deveria ser apontado.');
+    $assertTrue($hasTag($tags, 'bandeira'), 'Bandeira inválida deveria ser apontada.');
+});
+
+$test('CSOSN 101 exige alíquota de crédito e calcula o crédito', static function () use ($assertSame, $assertTrue): void {
+    $controller = new class extends CRT1Controller {
+        public function __construct()
+        {
+        }
+
+        public function icmssn(array $product, string $csosn, float $base): object
+        {
+            return $this->buildIcmssn($product, 1, $csosn, $base);
+        }
+    };
+
+    try {
+        $controller->icmssn(['origem' => 0], '101', 100.0);
+        throw new RuntimeException('CSOSN 101 sem alíquota de crédito foi aceito.');
+    } catch (InvalidArgumentException $exception) {
+        $assertTrue(str_contains($exception->getMessage(), 'aliquota_credito'));
+    }
+
+    $std = $controller->icmssn(['origem' => 0, 'aliquota_credito' => 2.5], '101', 200.0);
+    $assertSame('101', (string) $std->CSOSN);
+    $assertSame(5.0, (float) $std->vCredICMSSN);
+});
+
+$test('NFC-e escolhe o CSOSN do produto, depois o da empresa, depois 102', static function () use ($assertSame, $fakeCompany): void {
+    $controller = (new ReflectionClass(CupomFiscalController::class))->newInstanceWithoutConstructor();
+    $company = new ReflectionProperty(CupomFiscalController::class, 'company');
+    $company->setAccessible(true);
+    $resolve = new ReflectionMethod(CupomFiscalController::class, 'resolveCSOSN');
+    $resolve->setAccessible(true);
+
+    $company->setValue($controller, $fakeCompany(['Situacao_tributaria' => '500']));
+    $assertSame('101', $resolve->invoke($controller, ['csosn' => '101', 'cst_icms' => '102']));
+    $assertSame('103', $resolve->invoke($controller, ['cst_icms' => '103']));
+    $assertSame('500', $resolve->invoke($controller, []));
+
+    $company->setValue($controller, $fakeCompany(['Situacao_tributaria' => '1']));
+    $assertSame('102', $resolve->invoke($controller, ['cst_icms' => '00']));
+});
+
+$test('identificador de lote tem 15 dígitos e o lock de numeração é por emitente/modelo/ambiente', static function () use ($assertSame, $assertTrue): void {
+    $assertTrue((bool) preg_match('/^\d{15}$/', PendingEmissionResolver::batchId()));
+    $assertSame('emissor:seq:01272713000177:65:2', FiscalSequence::lockName('01.272.713/0001-77', 65, 2));
+});
+
+$nfcePayload = static function (array $overrides = []): array {
+    return array_replace_recursive([
+        'cnpj' => '01272713000177',
+        'cfop' => '5102',
+        'produtos' => [
+            ['codigo' => '1', 'ean' => 'SEM GTIN', 'descricao' => 'CAFE', 'ncm' => '09012100', 'cfop' => '5102',
+             'unidade' => 'UN', 'quantidade' => 2, 'valor' => 4.995, 'total' => 9.99, 'origem' => 0, 'acrescimo' => 0.50],
+        ],
+        'pagamentos' => [['codigo' => '01', 'valorpago' => 20.00]],
+    ], $overrides);
+};
+
+$nfceController = static function (array $payload, object $company): CupomFiscalController {
+    $controller = (new ReflectionClass(CupomFiscalController::class))->newInstanceWithoutConstructor();
+    foreach ([
+        'data' => $payload,
+        'produtos' => $payload['produtos'],
+        'pagamentos' => [['indPag' => 0, 'tPag' => '01', 'valorpago' => 20.00]],
+        'company' => $company,
+        'serie' => 3,
+        'numero' => 77,
+        'ambiente' => 2,
+        'modo_emissao' => (int) ($payload['modoEmissao'] ?? 1),
+        'dataEmissao' => '2026-12-07T10:00:00-04:00',
+    ] as $name => $value) {
+        $property = new ReflectionProperty(CupomFiscalController::class, $name);
+        $property->setAccessible(true);
+        $property->setValue($controller, $value);
+    }
+
+    return $controller;
+};
+
+$test('NFC-e completa: sem destinatário, ICMSSN do produto, troco e totais da NFePHP', static function () use ($assertSame, $assertTrue, $fakeCompany, $nfcePayload, $nfceController): void {
+    $payload = $nfcePayload();
+    $payload['produtos'][0]['csosn'] = '103';
+    $controller = $nfceController($payload, $fakeCompany());
+    $build = new ReflectionMethod(CupomFiscalController::class, 'montarXml');
+    $build->setAccessible(true);
+    $build->invoke($controller);
+
+    $xmlProperty = new ReflectionProperty(CupomFiscalController::class, 'currentXML');
+    $xmlProperty->setAccessible(true);
+    $dom = new DOMDocument();
+    $dom->loadXML((string) $xmlProperty->getValue($controller));
+    $text = static fn(string $tag): string => (string) $dom->getElementsByTagName($tag)->item(0)?->nodeValue;
+
+    $assertSame('65', $text('mod'));
+    $assertSame(0, $dom->getElementsByTagName('dest')->length);
+    $assertSame('103', $text('CSOSN'));
+    $assertSame('4.9950000000', $text('vUnCom'));
+    $assertSame('0.50', $text('vOutro'));
+    $assertSame('10.49', $dom->getElementsByTagName('ICMSTot')->item(0)->getElementsByTagName('vNF')->item(0)->nodeValue);
+    $assertSame('9.51', $text('vTroco'));
+    $assertSame(0, $dom->getElementsByTagName('infAdic')->length);
+    $cnf = $text('cNF');
+    $assertTrue($cnf !== '02026100' && (int) $cnf !== 77);
+});
+
+$test('validação da NFC-e: pagamento insuficiente, documento do cliente e contingência offline', static function () use ($assertTrue, $assertSame, $fakeCompany, $nfcePayload, $nfceController, $validationTags, $hasTag): void {
+    $validate = new ReflectionMethod(CupomFiscalController::class, 'validateEmissionData');
+    $validate->setAccessible(true);
+    $run = static function (array $payload) use ($validate, $nfceController, $fakeCompany, $validationTags): array {
+        $controller = $nfceController($payload, $fakeCompany());
+
+        return $validationTags(fn() => $validate->invoke($controller));
+    };
+
+    $assertSame([], $run($nfcePayload()));
+    $assertTrue($hasTag($run($nfcePayload(['pagamentos' => [['codigo' => '01', 'valorpago' => 10.00]]])), 'soma dos pagamentos'));
+    $assertTrue($hasTag($run($nfcePayload(['cliente' => ['tipo_documento' => 'CPF', 'documento' => '123']])), 'cliente.documento'));
+    $assertTrue($hasTag($run($nfcePayload(['modoEmissao' => 9])), 'justificativa_contingencia'));
+    $assertTrue($hasTag($run($nfcePayload(['modoEmissao' => 6])), 'modoEmissao'));
+    $assertTrue($hasTag($run($nfcePayload(['produtos' => [['total' => 50]]])), 'produtos[0].total'));
 });
 
 $failures = 0;

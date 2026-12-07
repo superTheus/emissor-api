@@ -227,7 +227,8 @@ optional_root:
   operacao: default VENDA DE MERCADORIA
   finalidade: default 1
   consumidor_final: S => indFinal 1; PF força 1
-  modoEmissao: default 1
+  modoEmissao: "1 normal (default) | 6 SVC-AN | 7 SVC-RS (conforme UF); 6/7 exigem justificativa_contingencia 15..256"
+  justificativa_contingencia: string
   total: usado na inicialização; bases por produto o substituem
   total_acrescimo: number
   total_desconto: number
@@ -275,7 +276,7 @@ frete ausente = produto.total / sum(produto.valor*produto.quantidade) * total_fr
 
 ```yaml
 cst_icms: interpretado como CSOSN; fallback 102
-aliquota_credito: 101/201/900
+aliquota_credito: obrigatória em 101/201 (422 sem ela); opcional em 900
 ST: [mva, reducao_st, base_st, aliquota_st, valor_st]
 ST_retido: [base_retida, aliquota_st_retida, valor_st_retido]
 CSOSN_900: [mod_bc_icms, reducao, aliquota_icms, st]
@@ -335,7 +336,11 @@ cliente.endereco: opcional; só para nome diferente de CONSUMIDOR FINAL
 produto_required: [codigo, ean, descricao, ncm, cfop, unidade, quantidade, valor, total, origem]
 produto_optional: [desconto default 0, frete default 0, acrescimo default 0, informacoes_adicionais]
 payment_required: [codigo, valorpago]
-root_optional: [operacao, modoEmissao, troco]
+payment_optional_card: [cnpj_credenciadora (14 dígitos), bandeira (tBand 2 dígitos), autorizacao (cAut)]  # tPag 03/04/17; tpIntegra=2
+root_optional: [operacao, modoEmissao (1 | 9 offline), justificativa_contingencia (obrigatória em 9), troco (calculado se omitido), observacao]
+produto_optional_fiscal: [csosn | cst_icms (CSOSN do item; senão empresa.situacao_tributaria; senão 102), icms (CRT 2/3), aliquota_credito]
+validation: [soma(pagamentos.valorpago) >= vNF, total == quantidade*valor, CSC/CSCId do ambiente]
+responses_extra: {201: contingência offline, 202: lote em processamento, 409: numeração travada/539, 502: comunicação, 503: pendência sem resposta}
 fixed:
   model: 65
   idDest: 1

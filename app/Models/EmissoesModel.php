@@ -23,6 +23,9 @@ class EmissoesModel extends Connection
   private $tipo;
   private $protocolo;
   private $sequencia_cc;
+  private string $status = 'autorizada';
+  /** Ambiente já conhecido (sandbox/production); sem ele, vem do dono da empresa. */
+  private ?string $ambiente = null;
   private $table = 'emissoes';
 
   public function __construct($chave = null)
@@ -113,9 +116,12 @@ class EmissoesModel extends Connection
   public function create()
   {
     $sql = "INSERT INTO {$this->table} (chave, numero, serie, empresa, xml, pdf, tipo, protocolo, conta_id, ambiente, status, valor, destinatario, created_at)
-            VALUES (:chave, :numero, :serie, :empresa, :xml, :pdf, :tipo, :protocolo, :conta_id, :ambiente, 'autorizada', :valor, :destinatario, :created_at)";
+            VALUES (:chave, :numero, :serie, :empresa, :xml, :pdf, :tipo, :protocolo, :conta_id, :ambiente, :status, :valor, :destinatario, :created_at)";
 
     $owner = EmissionTracker::ownership((string) $this->empresa);
+    if ($this->ambiente !== null) {
+      $owner['ambiente'] = $this->ambiente;
+    }
     $summary = EmissionTracker::summaryFromXml($this->xml);
 
     try {
@@ -130,12 +136,18 @@ class EmissoesModel extends Connection
       $stmt->bindParam(':protocolo', $this->protocolo);
       $stmt->bindValue(':conta_id', $owner['conta_id'], $owner['conta_id'] === null ? \PDO::PARAM_NULL : \PDO::PARAM_INT);
       $stmt->bindValue(':ambiente', $owner['ambiente']);
+      $stmt->bindValue(':status', $this->status);
       $stmt->bindValue(':valor', $summary['valor']);
       $stmt->bindValue(':destinatario', $summary['destinatario']);
       $stmt->bindValue(':created_at', date('Y-m-d H:i:s'));
       $stmt->execute();
     } catch (\PDOException $e) {
       throw new \RuntimeException('Erro ao salvar a emissão.', 0, $e);
+    }
+
+    // Denegada ou recuperada já cancelada: fica registrada, mas não é uma autorização nova.
+    if ($this->status !== 'autorizada') {
+      return;
     }
 
     EmissionTracker::authorized([
@@ -354,6 +366,20 @@ class EmissoesModel extends Connection
    *
    * @return  self
    */
+  public function setStatus(string $status): self
+  {
+    $this->status = $status;
+
+    return $this;
+  }
+
+  public function setAmbiente(?string $ambiente): self
+  {
+    $this->ambiente = $ambiente;
+
+    return $this;
+  }
+
   public function setSequencia_cc($sequencia_cc)
   {
     $this->sequencia_cc = $sequencia_cc;
