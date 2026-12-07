@@ -321,6 +321,26 @@ abstract class BaseFiscalController
     return array_values($normalized);
   }
 
+  /**
+   * Decide se o grupo NFref é obrigatório a partir da finalidade (finNFe),
+   * que é o critério usado pelas regras de validação da SEFAZ, e não do CFOP.
+   * Retorno de conserto (5916/6916) com finalidade normal pode ser emitido
+   * sem referência; se a chave vier, ela é validada e serializada em refNFe.
+   */
+  protected function referenceRequirementReason(array $data): ?string
+  {
+    $finalidade = $data['finalidade'] ?? 1;
+    if (!is_numeric($finalidade)) {
+      return null;
+    }
+
+    return match ((int) $finalidade) {
+      2 => 'NF-e complementar (finalidade 2) exige a nota referenciada.',
+      4 => 'NF-e de devolução (finalidade 4) exige o documento fiscal referenciado.',
+      default => null,
+    };
+  }
+
   protected function validateEmissionData(array $data): void
   {
     $errors = [];
@@ -357,7 +377,7 @@ abstract class BaseFiscalController
     }
 
     $referencesToValidate = [];
-    if (array_key_exists('nota_referencia', $data)) {
+    if (array_key_exists('nota_referencia', $data) && $data['nota_referencia'] !== null) {
       if (!is_scalar($data['nota_referencia'])) {
         $errors[] = 'nota_referencia: deve ser uma chave de NF-e.';
       } elseif (trim((string) $data['nota_referencia']) !== '') {
@@ -378,8 +398,9 @@ abstract class BaseFiscalController
         $errors[] = "{$path}: informe uma chave de NF-e com 44 dígitos.";
       }
     }
-    if (in_array((string) ($data['cfop'] ?? ''), ['5916', '6916'], true) && $this->referencedNfeKeys($data) === []) {
-      $errors[] = 'nota_referencia: o retorno de conserto exige ao menos uma chave de NF-e com 44 dígitos.';
+    $referenceRequirement = $this->referenceRequirementReason($data);
+    if ($referenceRequirement !== null && $referencesToValidate === []) {
+      $errors[] = "nota_referencia: {$referenceRequirement} Informe ao menos uma chave de NF-e com 44 dígitos.";
     }
 
     $cliente = $data['cliente'] ?? null;
