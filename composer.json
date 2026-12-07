@@ -9,7 +9,7 @@
     },
     "scripts": {
         "lint": "php scripts/lint.php",
-        "test": ["php tests/run.php", "php tests/public-access.php"],
+        "test": ["php tests/run.php", "php tests/public-access.php", "php tests/api-auth.php", "php tests/billing.php"],
         "check": [
             "@lint",
             "@test"
@@ -28,6 +28,7 @@
         "nfephp-org/sped-nfe": "dev-master",
         "nfephp-org/sped-da": "dev-master",
         "dompdf/dompdf": "^3.1",
-        "divulgueregional/api-nfse": "^1.1"
+        "divulgueregional/api-nfse": "^1.1",
+        "phpmailer/phpmailer": "^7.4"
     }
 }
