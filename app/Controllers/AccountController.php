@@ -9,6 +9,7 @@ use App\Http\JsonResponse;
 use App\Http\Validator;
 use App\Models\AccountModel;
 use App\Models\SessionModel;
+use App\Services\Billing;
 
 final class AccountController
 {
@@ -41,5 +42,12 @@ final class AccountController
     (new SessionModel())->deleteAllForAccount((int) $account['id'], Authenticator::bearerToken());
 
     JsonResponse::send(['ok' => true]);
+  }
+
+  /** Plano, consumo do mês e valor estimado da conta logada. */
+  public function billing(): void
+  {
+    $account = (new AccountModel())->findById((int) AuthContext::accountId());
+    JsonResponse::send(Billing::summary($account) + ['plans' => Billing::plans()]);
   }
 }

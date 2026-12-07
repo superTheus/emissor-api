@@ -15,6 +15,12 @@ $cases = [
     // Chave de API não abre rotas do painel (só sessão).
     ['GET', '/webhooks', 'Bearer ms_test_' . str_repeat('a', 40), 401],
     ['GET', '/account', 'Bearer ms_live_' . str_repeat('b', 40), 401],
+    ['GET', '/account/billing', null, 401],
+    ['GET', '/account/billing', 'Bearer ms_live_' . str_repeat('c', 40), 401],
+    // Admin: sem ADMIN_API_TOKEN configurado, nada entra.
+    ['GET', '/admin/accounts', null, 401],
+    ['PUT', '/admin/accounts/1/billing', 'Bearer qualquer-coisa', 401],
+    ['GET', '/admin/plans', 'Bearer ms_test_' . str_repeat('d', 40), 401],
     ['GET', '/', null, 200],
 ];
 foreach ($cases as [$method, $uri, $authorization, $expected]) {

@@ -4,6 +4,7 @@ namespace App\Routers;
 
 use App\Auth\Authenticator;
 use App\Controllers\AccountController;
+use App\Controllers\AdminController;
 use App\Controllers\ApiKeyController;
 use App\Controllers\AuthController;
 use App\Controllers\CestController;
@@ -27,6 +28,7 @@ use App\Controllers\UtilsController;
 use App\Controllers\WebhookController;
 use App\Http\JsonRequest;
 use App\Http\JsonResponse;
+use App\Services\Billing;
 use Bramus\Router\Router;
 
 final class Routers
@@ -49,6 +51,12 @@ final class Routers
     // Painel: exige sessão de usuário.
     $router->before('GET|POST|PUT|PATCH|DELETE', '/auth/(me|logout)', [Authenticator::class, 'requireSession']);
     $router->before('GET|POST|PUT|PATCH|DELETE', '/(account|api-keys|webhooks|panel)(/.*)?', [Authenticator::class, 'requireSession']);
+    // Administração interna (ADMIN_API_TOKEN).
+    $router->before('GET|POST|PUT|PATCH|DELETE', '/admin(/.*)?', [Authenticator::class, 'requireAdmin']);
+    // Cobrança: conta suspensa não emite em produção. Cancelamento, CC-e, preview e homologação passam.
+    $router->before('POST', '/fiscal/(nfe|nfce|nfse)', static function (): void {
+      Billing::assertCanEmit((string) (self::requestData()['cnpj'] ?? ''));
+    });
 
     self::mountPanel($router);
 
@@ -225,7 +233,16 @@ final class Routers
     $router->get('/webhooks/(\d+)/deliveries', static fn($id) => (new WebhookController())->deliveries($id));
     $router->post('/webhooks/(\d+)/test', static fn($id) => (new WebhookController())->test($id));
 
+    $router->get('/account/billing', static fn() => (new AccountController())->billing());
+
     $router->get('/panel/emissions', static fn() => (new PanelController())->emissions($_GET));
+
+    $router->mount('/admin', static function () use ($router): void {
+      $router->get('/plans', static fn() => (new AdminController())->plans());
+      $router->get('/accounts', static fn() => (new AdminController())->accounts($_GET));
+      $router->get('/accounts/(\d+)', static fn($id) => (new AdminController())->account($id));
+      $router->put('/accounts/(\d+)/billing', static fn($id) => (new AdminController())->updateBilling($id, self::requestData()));
+    });
   }
 
   private static function requestData(): array

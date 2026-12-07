@@ -1,5 +1,7 @@
 # Contas, chaves de API e webhooks — 04/12/2026
 
+> Planos, tipos de conta e cobrança: veja `PLANOS-COBRANCA.md`.
+
 Este documento descreve a camada comercial do emissor: contas de clientes, sessão do painel, chaves de API, escopo dos dados por conta e webhooks. Ele prevalece sobre os trechos de `DOCUMENTACAO-HUMANA.md` e `MELHORIAS-LEGADO.md` que dizem que o emissor não tem autenticação.
 
 ## 1. Instalação
@@ -21,7 +23,7 @@ Este documento descreve a camada comercial do emissor: contas de clientes, sess�
    | `ADMIN_API_TOKEN` | Token interno com acesso a todas as empresas, inclusive às sem conta. Use um valor longo e aleatório. Vazio desativa. |
    | `APP_ENV` | `development` libera URLs `http://` e de rede local nos webhooks. Em produção, só `https://` público. |
    | `FRONT_URL` | Endereço do painel, usado no link de redefinição de senha (`FRONT_URL/redefinir-senha?token=...`). |
-   | `MAIL_ENABLED` / `MAIL_FROM` | `true` envia e-mails com `mail()` do PHP. Caso contrário, o conteúdo vai para o log de erros. |
+   | `MAIL_HOST`, `MAIL_PORT`, `MAIL_ENCRYPTION`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM_ADDRESS`, `MAIL_FROM_NAME`, `MAIL_REPLY_TO`, `MAIL_TIMEOUT` | Envio por SMTP (PHPMailer). Sem `MAIL_HOST`, ou com `MAIL_ENABLED=false`, o conteúdo vai para o log de erros. |
 
 4. Agende o worker de webhooks a cada minuto:
 

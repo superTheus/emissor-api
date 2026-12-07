@@ -5,6 +5,7 @@ namespace App\Models;
 use App\Auth\AuthContext;
 use App\Controllers\UtilsController;
 use App\Models\Concerns\FindsByFilters;
+use App\Services\Billing;
 use App\Services\EmissionTracker;
 use stdClass;
 
@@ -149,6 +150,8 @@ class EmissoesModel extends Connection
       'valor' => $summary['valor'],
       'destinatario' => $summary['destinatario'],
     ]);
+
+    Billing::afterAuthorized($owner['conta_id'], $owner['ambiente']);
   }
 
   public function update($data = null)

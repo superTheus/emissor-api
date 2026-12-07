@@ -33,6 +33,18 @@ final class Authenticator
     AuthContext::set('session', $account, self::requestedEnvironment());
   }
 
+  /** Rotas internas (/admin): só o ADMIN_API_TOKEN. */
+  public static function requireAdmin(): void
+  {
+    $admin = self::env('ADMIN_API_TOKEN');
+    $token = self::bearerToken();
+    if ($admin === '' || $token === null || !hash_equals($admin, $token)) {
+      throw new HttpException('Acesso restrito à administração.', 401);
+    }
+
+    AuthContext::set('admin', null, AuthContext::SANDBOX);
+  }
+
   /** Rotas da API: aceita chave de API, sessão do painel ou token administrativo. */
   public static function requireApiAccess(): void
   {

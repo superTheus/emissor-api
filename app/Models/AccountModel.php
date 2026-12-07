@@ -20,7 +20,8 @@ final class AccountModel
   public function create(array $data): array
   {
     $id = Db::insert(
-      'INSERT INTO contas (nome, email, senha_hash, empresa, documento, telefone) VALUES (?, ?, ?, ?, ?, ?)',
+      "INSERT INTO contas (nome, email, senha_hash, empresa, documento, telefone, tipo, plano_id)
+       VALUES (?, ?, ?, ?, ?, ?, 'paga', (SELECT id FROM planos WHERE slug = 'inicial'))",
       [
         $data['name'],
         self::normalizeEmail($data['email']),
@@ -85,6 +86,8 @@ final class AccountModel
       'company' => $account['empresa'] ?? '',
       'document' => $account['documento'] ?? '',
       'phone' => $account['telefone'] ?? '',
+      'account_type' => ($account['tipo'] ?? 'paga') === 'vitalicia' ? 'vitalicia' : 'paga',
+      'billing_status' => \App\Services\Billing::effectiveStatus($account),
       'created_at' => self::iso($account['created_at']),
     ];
   }
