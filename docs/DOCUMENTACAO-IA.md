@@ -235,7 +235,9 @@ optional_root:
   desconto: totalizador tenta usar, depois sobrescreve vDesc com 0
   troco: number
   observacao: string
-  nota_referencia: NFe access key
+  nota_referencia: NFe access key (44 digits); null/empty = absent
+  notas_referenciadas: list of NFe access keys
+  reference_required_when: finalidade in [2, 4]; CFOP 5916/6916 alone does not require it
   modalidade_frete: default 9
   transportadora: object
   quantidade_volumes: number
