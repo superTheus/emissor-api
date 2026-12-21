@@ -8,6 +8,7 @@ snapshot_date: 2026-07-15
 events_query_update: 2026-07-28
 base_snapshot_commit: 851af55
 current_code_commit_reviewed: 6997428
+findings_status_update: 2026-12-21 (EVT-001, EVT-002 e NUM-001 corrigidos; ver tabela da seção 10)
 analysis_type: static, complete for app/Controllers + app/Models + app/Routers
 runtime_side_effects_executed: false
 database_schema_status: inferred_from_models; configured DB host unavailable
@@ -19,7 +20,7 @@ precedence: MELHORIAS-LEGADO.md overrides changed behavior in this pre-refactor 
 ## 0. Regras de interpretação
 
 1. O código e `docs/MELHORIAS-LEGADO.md` são as fontes vigentes; este arquivo preserva o mapa profundo do snapshot anterior à refatoração.
-2. Em 04/11/2026, o usuário solicitou remoção da autenticação: todas as rotas do emissor são públicas. API_TOKEN não é exigido nem validado. Não reintroduzir a exigência sem nova decisão do usuário.
+2. A remoção da autenticação de 04/11/2026 foi substituída em 04/12/2026 por contas, sessão do painel e chave de API (`ms_key_`), com escopo por conta. O ambiente de emissão vem de `empresa.tpamb`, não da chave. Fonte vigente: `docs/CONTAS-CHAVES-WEBHOOKS.md`.
 3. Não emita/cancele documento real para testar; há efeito fiscal externo.
 4. Respostas nem sempre são JSON válido: há closures/erros em texto e Models imprimem erros PDO.
 5. Preserve URLs grafadas no código, inclusive `/fiscal/certicate`.
@@ -404,11 +405,12 @@ CCeRequest:
   applies_to: [POST /fiscal/nfe/carta]
   not_available_for: NFC-e modelo 65
 NFEventDispatchDefect:
+  status: corrigido em 2026-12-07 (commit f9c7023)
   routes: [POST /fiscal/nfe/cancel, POST /fiscal/nfe/carta]
-  cause: FiscalController::handlerFor instancia CRTxController(payload_evento); BaseFiscalController::__construct chama validateEmissionData
-  current_result: payload correto pode retornar 422 exigindo cfop/cliente/produtos/total/pagamentos antes do método de evento
+  former_cause: o handler CRT era instanciado com o payload do evento e BaseFiscalController::__construct chamava validateEmissionData
+  current_behavior: FiscalController::cancelNfe/gerarCC chamam handler() sem dados; o construtor do Base só valida quando recebe dados; o evento valida os próprios campos e carrega a empresa pelo CNPJ
+  regression_test: tests/run.php "cancelamento e CC-e da NF-e não passam pela validação de emissão"
   forbidden_workaround: não enviar payload fictício de emissão
-  required_fix: inicialização específica de evento sem validateEmissionData/initializeFromData
 CertificateTest:
   certificado: string não vazia; conteúdo binário PFX/P12 em Base64 puro ou Data URL
   senha: string; pode ser vazia para PFX sem senha
@@ -443,17 +445,15 @@ Preview grava arquivos de preview; não assina, envia, incrementa ou insere. Ain
 
 ```yaml
 NFE_cancel:
-  current_entry_blocker: NFEventDispatchDefect
-  intended_flow: validate fields -> bootstrap company/certificate -> load emissoes by chave/type=NFE -> sefazCancela(chave, justificativa, protocolo) -> protocol event -> render original DANFE with cancel flag -> save PDF -> insert CANCELAMENTO
-  accepted_by_code: outer/read cStat in [128, 135]
+  flow: validate fields -> bootstrap company/certificate -> load emissoes by chave/type=NFE -> sefazCancela(chave, justificativa, protocolo) -> protocol event -> render original DANFE with cancel flag -> save PDF -> insert CANCELAMENTO
+  accepted_by_code: retEvento.infEvento.cStat in [135, 155] (ReadsSefazEventResult::CANCEL_SUCCESS_STATUSES)
   persistence: emissoes_eventos {tipo: CANCELAMENTO, protocolo_evento, xml_evento, link_pdf}
   response_xml: XML original da NF-e, não XML do evento
   original_emissao_status_update: none
   post_sefaz_failure_risk: PDF/DB pode falhar e retornar 500 após cancelamento fiscal
 NFE_CCe:
-  current_entry_blocker: NFEventDispatchDefect
-  intended_flow: validate fields -> load NFE -> sequence+1 -> sefazCCe -> protocol -> update sequence -> render DACCE -> insert CC
-  accepted_by_code: outer/read cStat in [128, 135, 136]
+  flow: validate fields -> load NFE -> sequence+1 -> sefazCCe -> protocol -> update sequence -> render DACCE -> insert CC
+  accepted_by_code: retEvento.infEvento.cStat in [135, 136] (ReadsSefazEventResult::CCE_SUCCESS_STATUSES)
   consolidation: caller responsibility; API não lê textos anteriores
   pdf_failure: HTTP 200 + warning/link/pdf vazios; sequência atualizada; evento não inserido localmente
   original_xml_totals: unchanged
@@ -472,7 +472,7 @@ createNfe: tags fixas modelo 65 → destinatário opcional → produtos obrigat�
 ```yaml
 NFCE_cancel:
   flow: validate fields/min15 -> load company/PFX -> load emissoes by chave/type=NFCE -> sefazCancela -> protocol -> insert CANCELAMENTO -> response
-  accepted_by_code: outer/read cStat in [128, 135]
+  accepted_by_code: retEvento.infEvento.cStat in [135, 155] (ReadsSefazEventResult::CANCEL_SUCCESS_STATUSES)
   persistence: emissoes_eventos {tipo: CANCELAMENTO, protocolo, xml, link: ''}
   response: {status, message, protocolo, xml_evento}
   generated_pdf: none
@@ -486,7 +486,7 @@ NFCE_cancel:
 ```text
 validar cnpj → empresa → série/número NFSe do ambiente
 → NFSeNacional(PFX) → build DPS → XML → assinatura → enviarDPS
-→ se retorno.codigo === integer 201: atualizaNumero [BUG: grava contador NFe]
+→ se (int) retorno.codigo === 201: atualizaNumero (grava numero_nfse ou numero_nfse_homologacao)
 → inserir emissoes NFSE com pdf vazio → 200
 → senão 403 com XML assinado e retorno do provedor
 ```
@@ -585,14 +585,14 @@ event_status_semantics:
   135: evento registrado e vinculado ao documento
   136: evento registrado, mas não vinculado ao documento
 required_interpretation: ler retEvento.infEvento.cStat após cStat externo 128
-implementation_gap: cancelNfe/cancelNfce/gerarCC aceitam cStat externo/lido sem validar explicitamente o cStat interno
+implementation: cancelNfe/cancelNfce/gerarCC leem o cStat de retEvento.infEvento via ReadsSefazEventResult::sefazEventResult; o 128 do lote nunca conta como sucesso
 no_calculations_or_totals: true
 original_authorized_xml_mutation: false
 ```
 
 #### NFeCancelResponse
 
-`POST /fiscal/nfe/cancel` — contrato pretendido após corrigir `NFEventDispatchDefect`.
+`POST /fiscal/nfe/cancel` — contrato vigente (o `NFEventDispatchDefect` foi corrigido em 07/12/2026).
 
 ```json
 {
@@ -612,12 +612,12 @@ event_xml_persisted: emissoes_eventos.xml
 event_type: CANCELAMENTO
 rejection_http: 422
 rejection_shape: {status: error, message: 'Erro ao cancelar: <xMotivo>'}
-local_errors: {400: body/JSON, 401: token, 404: empresa/emissão, 422: campos/min15/modelo/dispatch, 500: interno}
+local_errors: {400: body/JSON, 401: token, 404: empresa/emissão, 422: campos/min15/modelo/certificado, 500: interno}
 ```
 
 #### CCeResponse
 
-`POST /fiscal/nfe/carta` — contrato pretendido após corrigir `NFEventDispatchDefect`.
+`POST /fiscal/nfe/carta` — contrato vigente (o `NFEventDispatchDefect` foi corrigido em 07/12/2026).
 
 ```json
 {
@@ -834,7 +834,7 @@ testCertificate:
 
 ### `FiscalController`
 
-Fachada de CRT. Resolve empresa/CRT e instancia o handler no construtor. Para cancelamento/CC-e reutiliza esse handler; como ele foi construído com o payload do evento, ocorre `NFEventDispatchDefect`.
+Fachada de CRT. O construtor valida o CNPJ e resolve empresa/CRT. A emissão cria o handler com o payload (que valida e monta a NF-e); cancelamento e CC-e criam o handler sem dados, para não passar pela validação de emissão.
 
 ### `BaseFiscalController` + `CRT1/2/3/4Controller`
 
@@ -989,7 +989,7 @@ common:
 |---|---|---|---|
 | SEC-001 | crítica | entrypoint/router | API pública por decisão explícita do usuário em 04/11/2026; não há autenticação |
 | SEC-002 | crítica | erro NFC-e | CSC pode ir na resposta |
-| NUM-001 | crítica | `NotaServicoController::atualizaNumero` | lê NFSe, grava incremento em NFe; NFSe repete |
+| NUM-001 | ~~crítica~~ corrigido | `NotaServicoController::atualizaNumero` | corrigido em 14/07/2026 (6997428): grava `numero_nfse`/`numero_nfse_homologacao`; a NFS-e ainda não usa lock |
 | NUM-002 | crítica | todos os contadores | sem transação/lock; corrida duplica número |
 | TAX-001 | crítica | `addICMSCombTag` | valores fiscais de combustível hardcoded |
 | SQL-001 | alta | `UnidadesModel::find` | injeção SQL por key/value do filtro |
@@ -1003,8 +1003,8 @@ common:
 | TAX-006 | alta | CRT1 IBS/CBS | `totalIBS` inclui produto e CBS, emitido como vIBS |
 | NFE-001 | alta | Base | tpEmis 9 selecionado, mas envio continua online; contingência incompleta |
 | NFCE-001 | alta | lote assíncrono | `processarLote` usa resposta local; merge usa `$this->response` antigo |
-| EVT-001 | alta | `FiscalController`/Base | rotas cancelamento/CC-e NF-e instanciam handler com payload de evento e disparam validação de emissão completa; contrato correto fica bloqueado por 422 |
-| EVT-002 | alta | cancelamento/CC-e | trata `128` externo como sucesso sem validar explicitamente `retEvento.infEvento.cStat`; pode persistir/retornar sucesso para evento rejeitado |
+| EVT-001 | ~~alta~~ corrigido | `FiscalController`/Base | corrigido em 07/12/2026 (f9c7023): cancelamento/CC-e criam o handler sem dados e não passam pela validação de emissão |
+| EVT-002 | ~~alta~~ corrigido | cancelamento/CC-e | corrigido em 07/12/2026: o resultado vem de `retEvento.infEvento.cStat` (cancelamento 135/155, CC-e 135/136) |
 | OPS-001 | alta | repo | sem testes, migrations, idempotência, logs/reconciliação |
 | TAX-007 | média | `validaCST` | pad 3 vs lista 2 dígitos; fallback constante |
 | NFE-002 | média | total NF-e | desconto calculado é sobrescrito por vDesc=0 |
@@ -1147,13 +1147,13 @@ NF-e CRT 1, esqueleto prático:
 }
 ```
 
-Cancelamento NF-e (rota atualmente afetada por `NFEventDispatchDefect`):
+Cancelamento NF-e:
 
 ```json
 {"cnpj":"12345678000190","chave":"CHAVE_DE_44_DIGITOS","justificativa":"Justificativa com pelo menos quinze caracteres"}
 ```
 
-CC-e NF-e (rota atualmente afetada por `NFEventDispatchDefect`):
+CC-e NF-e:
 
 ```json
 {"cnpj":"12345678000190","chave":"CHAVE_DE_44_DIGITOS","carta":"Texto da correção permitido pela legislação aplicável"}
@@ -1199,8 +1199,9 @@ Esta seção torna explícita a cobertura método a método. Getters/setters de 
 | Método | Função |
 |---|---|
 | `resolveCrtByCnpj` | normaliza CNPJ, procura empresa e retorna `crt` inteiro |
-| `handlerFor` | resolve CRT e instancia `CRTxController($data)`; causa `EVT-001` quando `$data` é payload de evento |
-| `createNfe`, `cancelNfe`, `gerarCC` | delegação ao mesmo handler já instanciado |
+| `handler(?array $data = null)` | instancia o `CRTxController` do CRT resolvido; com dados valida a emissão, sem dados não valida |
+| `createNfe` | `handler($this->data)->createNfe($preview)` |
+| `cancelNfe`, `gerarCC` | `handler()->cancelNfe($data)` / `handler()->gerarCC($data)`, sem passar pela validação de emissão |
 
 ### `BaseFiscalController`
 
@@ -1217,9 +1218,10 @@ Esta seção torna explícita a cobertura método a método. Getters/setters de 
 | transporte | `generateFreteData`, `generateTransportadoraData`, `generateVeiculoData`, `generateVolumeData`, `rateioFrete` | frete, transportador, veículo, volumes e rateio |
 | pagamento | `generateFaturaData`, `generatePagamentoData` | troco e detalhe; cartão recebe integração não integrada/hardcoded |
 | técnico | `generateResponsavelTecnico` | dados fixos do integrador |
-| conectividade | `conexaoSefaz` | true somente em status 107 |
-| retorno | `analisaRetorno`, `processarLote`, `loteProcessado`, `processarEmissao`, `processarPreview` | máquina de status, protocolo, DANFE e resposta |
-| persistência | `atualizaNumero`, `salvaEmissao`, `salvarEvento` | contador, emissão e eventos |
+| contingência | `svcContingency` | SVC-AN/SVC-RS conforme `modoEmissao` e UF |
+| retorno | `analisaRetorno`, `processarLote`, `loteProcessado`, `processarEmissao`, `processarPreview`; `emitirComNumeracao` (trait `HandlesSefazAuthorizationResponse`) | numeração travada, máquina de status, protocolo, DANFE e resposta |
+| eventos | `cancelNfe`, `gerarCC`, `sefazEventResult` (trait `ReadsSefazEventResult`) | cancelamento, CC-e e leitura do cStat do `infEvento` |
+| persistência | `salvaEmissao`, `salvarEvento`; contador via `FiscalSequence` | emissão, eventos e numeração |
 
 ### Controllers CRT
 
@@ -1240,9 +1242,9 @@ Esta seção torna explícita a cobertura método a método. Getters/setters de 
 | combustível | `addCombustivelTag`, `addICMSCombTag` | ANP e imposto hardcoded |
 | totais/pagamento | `generateIcmsTot`, `generateIcmsInfo`, `generateFreteData`, `generateFaturaData`, `generatePagamentoData` | fechamento do cupom |
 | técnico | `generateReponsavelTecnicp` | dados fixos; nome contém typos no código |
-| conectividade | `conexaoSefaz` | helper não chamado pelo fluxo de emissão |
-| retorno | `analisaRetorno`, `processarLote`, `loteProcessado`, `processarEmissao` | status/protocolo/DANFCE |
-| persistência | `atualizaNumero`, `salvaEmissao` | contador NFC-e e emissão |
+| retorno | `analisaRetorno`, `processarLote`, `loteProcessado`, `processarEmissao`; `emitirComNumeracao` (trait `HandlesSefazAuthorizationResponse`) | numeração travada, status/protocolo/DANFCE |
+| eventos | `cancelNfce`, `sefazEventResult` (trait `ReadsSefazEventResult`) | cancelamento e leitura do cStat do `infEvento` |
+| persistência | `salvaEmissao`; contador via `FiscalSequence` | emissão e numeração NFC-e |
 
 ### `NotaServicoController`
 
@@ -1253,7 +1255,7 @@ Esta seção torna explícita a cobertura método a método. Getters/setters de 
 | `buildPrestador`, `buildTomador`, `buildRegTrib` | partes da DPS e regra CRT → Simples |
 | `extrairDescricaoServico` | une descrições de produtos por `; ` |
 | `gerarIdDPS` | identificador DPS com padding fixo |
-| `atualizaNumero` | contém NUM-001 |
+| `atualizaNumero` | incrementa `numero_nfse` ou `numero_nfse_homologacao` conforme o ambiente (NUM-001 corrigido) |
 | `salvaEmissao` | grava `NFSE`, XML e PDF vazio |
 
 ### Models especiais

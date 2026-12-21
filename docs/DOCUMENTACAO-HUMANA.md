@@ -16,7 +16,7 @@ Esta é uma API PHP para:
 - consultar emissões e eventos fiscais armazenados;
 - testar certificados digitais.
 
-Desde 04/11/2026, por decisão do usuário, todas as rotas do emissor são públicas e não exigem token. O `index.php` mantém CORS liberado para qualquer origem (`*`).
+Com `API_AUTH_MODE=required` (o padrão), as rotas `/company/*` e `/fiscal/*` exigem uma chave de API (`ms_key_`) e o painel usa sessão; os dados ficam separados por conta. A chave é única por conta, e o ambiente de emissão vem do `tpamb` da empresa. Detalhes em [CONTAS-CHAVES-WEBHOOKS.md](CONTAS-CHAVES-WEBHOOKS.md). O `index.php` mantém CORS liberado para qualquer origem (`*`).
 
 ### Tecnologias
 
@@ -690,7 +690,7 @@ Fontes oficiais conferidas em **15/07/2026**:
 
 Não há cálculos tributários nem totalizadores nesses eventos. O XML autorizado da NF-e não é refeito: cancelamento altera a situação fiscal do documento; CC-e registra uma correção vinculada, sem modificar o XML original.
 
-> **Bloqueio atual das duas rotas de evento da NF-e:** `FiscalController` instancia o controller CRT com o payload do evento, mas `BaseFiscalController` o valida como se fosse uma emissão completa. Assim, o payload correto mostrado abaixo pode receber HTTP `422`, pedindo `cfop`, `cliente`, `produtos`, `total` e `pagamentos`, antes de chegar a `cancelNfe()` ou `gerarCC()`. Isso é um defeito de despacho da implementação atual. Não envie dados fictícios de emissão como contorno; o dispatcher deve ser corrigido para inicializar eventos sem executar `validateEmissionData()`.
+> **Eventos da NF-e:** cancelamento e CC-e recebem só os campos do próprio evento (`cnpj`, `chave` e `justificativa` ou `carta`). Desde 07/12/2026 o `FiscalController` cria o controller CRT sem dados para esses eventos, então eles não passam pela validação de emissão. Não envie dados de emissão junto com o evento.
 
 #### Cancelamento de NF-e
 
@@ -885,7 +885,7 @@ Uma rejeição tratada diretamente retorna HTTP `422`:
 
 Além dos erros HTTP comuns do cancelamento, rejeições frequentes da CC-e incluem `501` (NF-e autorizada além do prazo técnico aplicável ao evento), `573` (duplicidade), `580` (NF-e não autorizada/cancelada), `594` (sequência acima do permitido) e rejeições genéricas de chave, autor, data/hora ou schema.
 
-O retorno externo possui um `cStat` do lote e outro em `retEvento/infEvento`. Tecnicamente, `128` significa apenas “lote de evento processado”; o resultado do evento deve ser lido no `cStat` interno (`135` significa registrado e vinculado; `136`, registrado sem vinculação). A implementação atual aceita `128`, `135` ou `136` no nível lido por `Standardize` sem validar explicitamente o `cStat` interno. Esse comportamento deve ser corrigido antes de tratar todo HTTP `200` como confirmação definitiva.
+O retorno externo possui um `cStat` do lote e outro em `retEvento/infEvento`. Tecnicamente, `128` significa apenas “lote de evento processado”; o resultado do evento deve ser lido no `cStat` interno (`135` significa registrado e vinculado; `136`, registrado sem vinculação). Desde 07/12/2026 a API lê o `cStat` de `retEvento/infEvento`: o cancelamento é aceito com `135` ou `155` e a CC-e com `135` ou `136`. Um `128` do lote com rejeição no evento volta como erro `422`.
 
 As CC-e persistidas podem ser recuperadas posteriormente por `POST /fiscal/eventos`, filtrando pela chave e por `tipo=CC`. A rota devolve o XML protocolado armazenado e a URL pública do DACCE; veja a seção 10.
 
@@ -1039,7 +1039,7 @@ Respostas de erro:
 
 Possíveis rejeições incluem `215` (schema), `217/580` (documento inexistente ou não autorizado), `222` (protocolo divergente), `501` (prazo superior ao permitido), `573` (duplicidade), `574` (autor divergente) e `577`, `578` ou `579` (data/hora). No Amazonas, a SEFAZ também documenta `501` para cancelamento após o prazo normal.
 
-Assim como na NF-e, o código aceita `cStat 128` ou `135` no nível padronizado sem conferir explicitamente o `retEvento/infEvento/cStat`. Como `128` significa somente lote processado, confirme o protocolo/XML ou consulte a situação antes de considerar o cancelamento definitivo. Se a SEFAZ registrar o evento e a gravação em `emissoes_eventos` falhar, a API pode retornar `500` apesar de a NFC-e já estar fiscalmente cancelada.
+Assim como na NF-e, o resultado vem do `cStat` de `retEvento/infEvento` (aceito com `135` ou `155`); o `128` do lote sozinho não conta como cancelamento. Se a SEFAZ registrar o evento e a gravação em `emissoes_eventos` falhar, a API pode retornar `500` apesar de a NFC-e já estar fiscalmente cancelada.
 
 ## 9. NFS-e Nacional
 
@@ -1129,7 +1129,7 @@ Resposta:
 }
 ```
 
-Inconsistência crítica do contador: a série e o número são lidos dos campos `serie_nfse*`/`numero_nfse*`, mas `atualizaNumero()` grava o incremento em `numero_nfe*`. Portanto, o contador NFS-e não avança e o contador NF-e é alterado. Corrija antes de emitir em produção.
+Contador: a série e o número vêm de `serie_nfse*`/`numero_nfse*`, e `atualizaNumero()` grava o incremento em `numero_nfse` ou `numero_nfse_homologacao`, conforme o ambiente (corrigido em 14/07/2026; antes o incremento ia para `numero_nfe*`). A NFS-e ainda não usa o lock de numeração da NF-e e da NFC-e.
 
 ## 10. Consulta de emissões, eventos e persistência
 
@@ -1267,9 +1267,9 @@ O XML protocolado da CC-e fica em `emissoes_eventos.xml`, e não na pasta `app/s
 
 Prioridade crítica:
 
-1. Em 04/11/2026, o usuário decidiu remover a autenticação: todas as rotas do emissor estão públicas, independentemente de API_TOKEN.
+1. Em 04/11/2026, o usuário decidiu remover a autenticação: todas as rotas do emissor ficaram públicas, independentemente de API_TOKEN. **Substituído em 04/12/2026** por contas, sessão e chave de API com escopo por conta.
 2. A rota de empresa devolve segredos e o JSON de erro da NFC-e pode devolver CSC.
-3. O contador NFS-e atualiza colunas de NF-e, causando repetição de DPS e corrupção da numeração NF-e.
+3. O contador NFS-e atualizava colunas de NF-e, causando repetição de DPS e corrupção da numeração NF-e. **Resolvido em 14/07/2026.**
 4. O ICMS de combustível usa valores fixos de exemplo.
 5. Não há transação/lock ao ler e incrementar números. Requisições simultâneas podem emitir o mesmo número. **Resolvido em 07/12/2026 para NF-e e NFC-e** (lock por emitente/modelo/ambiente e pendências); a NFS-e continua sem lock.
 
