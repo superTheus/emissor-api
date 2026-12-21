@@ -72,9 +72,8 @@ class CRT1Controller extends BaseFiscalController
   {
     $aliquotaPIS = $produto['aliquota_pis'] ?? 0.00;
     $valorPis = $produto['total'] * ($aliquotaPIS / 100);
-    $cst = $produto['cst_pis'] ?? '06';
-
-    $cst = UtilsController::validaCST($cst) ? $cst : '06';
+    // CST inválido é recusado na validação; aqui só completa os 2 dígitos.
+    $cst = UtilsController::normalizaCST($produto['cst_pis'] ?? '06') ?? '06';
 
     $std = new stdClass();
     $std->item = $item;
@@ -158,9 +157,8 @@ class CRT1Controller extends BaseFiscalController
   {
     $aliquotaCOFINS = $produto['aliquota_cofins'] ?? 0.00;
     $valorCOFINS = $produto['total'] * ($aliquotaCOFINS / 100);
-    $cst = $produto['cst_cofins'] ?? '06';
-
-    $cst = UtilsController::validaCST($cst) ? $cst : '06';
+    // CST inválido é recusado na validação; aqui só completa os 2 dígitos.
+    $cst = UtilsController::normalizaCST($produto['cst_cofins'] ?? '06') ?? '06';
 
     $std = new stdClass();
     $std->item = $item;

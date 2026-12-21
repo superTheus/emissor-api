@@ -460,6 +460,7 @@ abstract class BaseFiscalController
             $errors[] = "{$path}.{$field}: deve ser um número maior ou igual a zero.";
           }
         }
+        array_push($errors, ...UtilsController::pisCofinsCstErrors($product, $path));
 
         if (is_numeric($product['quantidade'] ?? null) && is_numeric($product['valor'] ?? null) && is_numeric($product['total'] ?? null)) {
           $expected = round((float) $product['quantidade'] * (float) $product['valor'], 2);

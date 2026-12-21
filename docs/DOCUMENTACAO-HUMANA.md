@@ -516,7 +516,7 @@ Por produto:
 - `201`/`202`/`203`: `mva`, `reducao_st`, `base_st`, `aliquota_st`, `valor_st`; `201` também crédito;
 - `500`: `base_retida`, `aliquota_st_retida`, `valor_st_retido`;
 - `900`: `mod_bc_icms`, `reducao`, `aliquota_icms`, `st` e campos ST;
-- PIS: `cst_pis`, `aliquota_pis`; COFINS: `cst_cofins`, `aliquota_cofins`;
+- PIS: `cst_pis`, `aliquota_pis`; COFINS: `cst_cofins`, `aliquota_cofins`; sem CST, usa `06`. CST de PIS/COFINS aceitos: `01` a `09`, `49` a `56`, `60` a `67`, `70` a `75`, `98` e `99`, com ou sem zero à esquerda (`6` vira `06`). Valor fora da tabela responde `422`; vazio ou ausente usa o padrão.
 - IBS/CBS: `cst_ibscbs`, `cclasstrib_ibscbs`; alíquotas vêm de `fiscal` na raiz.
 
 #### CRT 2 — excesso de sublimite
@@ -555,7 +555,7 @@ Sem `icms`, usa CST `40` (isenta). PIS e COFINS são gerados com CST `06` e valo
 }
 ```
 
-Sem os blocos, ICMS usa `produto.cst_icms` ou `40`; PIS/COFINS usam CST `07` e zero. O bloco ICMS aceita ainda `mod_bc_st`, `mva`, `reducao_st`, `base_st`, `aliquota_st`, `valor_st`.
+Sem os blocos, ICMS usa `produto.cst_icms` ou `40`; PIS/COFINS usam CST `07` e zero. Nos blocos `pis.cst` e `cofins.cst` vale a mesma tabela de CST do CRT 1; vazio usa `07`. O bloco ICMS aceita ainda `mod_bc_st`, `mva`, `reducao_st`, `base_st`, `aliquota_st`, `valor_st`.
 
 #### CRT 4 — MEI
 
@@ -1285,7 +1285,7 @@ Prioridade alta:
 
 Prioridade média:
 
-1. A validação `validaCST()` preenche para três dígitos, mas compara com códigos de dois dígitos; na prática tende a rejeitar o CST informado e usar fallback.
+1. A validação `validaCST()` preenche para três dígitos, mas compara com códigos de dois dígitos; na prática tende a rejeitar o CST informado e usar fallback. **Resolvido em 21/12/2026:** tabela completa de CST de PIS/COFINS, CST sempre com 2 dígitos no XML e `422` para valor fora da tabela.
 2. `EmissoesEventosModel::__construct($chave)` define `chave`, mas `getById()` consulta por `id`, que não foi definido.
 3. `CompanyModel::getById()` não trata `fetch()` falso antes de acessar índices.
 4. `CompanyModel::create()` não inclui CNAE, IM e atividade.

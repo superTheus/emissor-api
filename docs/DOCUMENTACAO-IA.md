@@ -8,7 +8,7 @@ snapshot_date: 2026-07-15
 events_query_update: 2026-07-28
 base_snapshot_commit: 851af55
 current_code_commit_reviewed: 6997428
-findings_status_update: 2026-12-21 (todos os findings revisados contra o código; abertos ou parciais: NUM-002, OPS-001, TAX-007, API-002, DEP-001; ver seção 10)
+findings_status_update: 2026-12-21 (todos os findings revisados contra o código; abertos ou parciais: NUM-002, OPS-001, API-002, DEP-001; ver seção 10)
 analysis_type: static, complete for app/Controllers + app/Models + app/Routers
 runtime_side_effects_executed: false
 database_schema_status: inferred_from_models; configured DB host unavailable
@@ -283,6 +283,7 @@ ST_retido: [base_retida, aliquota_st_retida, valor_st_retido]
 CSOSN_900: [mod_bc_icms, reducao, aliquota_icms, st]
 PIS: [cst_pis default 06, aliquota_pis default 0]
 COFINS: [cst_cofins default 06, aliquota_cofins default 0]
+PIS_COFINS_CST: {accepted: [01-09, 49-56, 60-67, 70-75, 98, 99], normalized: 2 dígitos ('6' -> '06'), invalid: 422 na validação, empty_or_missing: default, applies_to: [cst_pis, cst_cofins, pis.cst, cofins.cst, NFC-e pis_cst/cofins_cst]}
 IBSCBS: [cst_ibscbs default 000, cclasstrib_ibscbs default 000001]
 tags: [ICMSSN, PIS, COFINS, IBSCBS]
 ```
@@ -863,7 +864,7 @@ Mapeia request para DPS/NFS-e Nacional, assina, envia e persiste sem PDF.
 | `gerarCpfValido` | CPF aleatório válido usado em fallback interno |
 | `mod` | privado; dígito do CPF |
 | `verificarOperacaoPorCFOP` | primeiro dígito 1/2/3 => tpNF 0; 5/6/7 => 1; default 0 |
-| `validaCST` | pad para 3 e compara com lista de 2 dígitos; defeituoso |
+| `validaCST` / `normalizaCST` / `pisCofinsCstErrors` | tabela completa de CST de PIS/COFINS; `normalizaCST` devolve 2 dígitos ou null; `pisCofinsCstErrors` gera os erros de validação do produto |
 | `validaCSOSN` | allowlist de CSOSN de 3 dígitos |
 
 Split importante de certificado:
@@ -1008,7 +1009,7 @@ Revisados contra o código em 21/12/2026 (commit `4a38e9e`). A coluna Estado diz
 | EVT-001 | alta | corrigido (07/12/2026, `f9c7023`) | `FiscalController`/Base | cancelamento/CC-e criam o handler sem dados e não passam pela validação de emissão |
 | EVT-002 | alta | corrigido (07/12/2026) | cancelamento/CC-e | o resultado vem de `retEvento.infEvento.cStat` (cancelamento 135/155, CC-e 135/136) |
 | OPS-001 | alta | **parcial** | repo | há testes (`tests/`), migrations incrementais (`database/`), pendências com worker e deploy (`.github/workflows/deploy.yml`); **faltam o schema base versionado e as constraints de unicidade** por empresa/modelo/ambiente/série/número |
-| TAX-007 | média | **aberto** | `validaCST` / CRT1 | a validação completa para 2 dígitos, mas: (1) a lista só aceita `01`–`09`, então CST de PIS/COFINS como `49` ou `99` (comuns no Simples) é trocado por `06` sem aviso; (2) o CRT1 usa o valor original, sem o pad, e `"6"` vai ao XML como `6` |
+| TAX-007 | média | corrigido (21/12/2026) | `validaCST` / CRT1, CRT3, NFC-e | a tabela completa de CST de PIS/COFINS (`01`–`09`, `49`–`56`, `60`–`67`, `70`–`75`, `98`, `99`) é aceita; o CST chega ao XML sempre com 2 dígitos; valor fora da tabela responde `422` em vez de virar `06` |
 | NFE-002 | média | corrigido | total NF-e | desconto vai por item (`vDesc`) e o total é calculado pela NFePHP |
 | NFE-003 | média | corrigido | transporte | transportadora é gerada quando `modFrete !== 9` |
 | NFSE-001 | média | corrigido | sucesso NFS-e | `(int) codigo === 201` aceita inteiro ou string numérica |

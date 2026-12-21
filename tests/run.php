@@ -8,6 +8,7 @@ use App\Controllers\CompanyController;
 use App\Controllers\CupomFiscalController;
 use App\Controllers\EmissoesEventosController;
 use App\Controllers\Fiscal\CRT1Controller;
+use App\Controllers\Fiscal\CRT3Controller;
 use App\Controllers\FiscalController;
 use App\Controllers\Fiscal\NotaServicoController;
 use App\Controllers\UtilsController;
@@ -214,10 +215,29 @@ $test('consulta eventos encaminha filtros e apresenta link público', static fun
     $assertSame('<procEventoNFe/>', $response[0]['xml']);
 });
 
-$test('valida CST com dois dígitos', static function () use ($assertTrue, $assertSame): void {
+$test('CST de PIS/COFINS: tabela completa e sempre com 2 dígitos', static function () use ($assertTrue, $assertSame): void {
     $assertTrue(UtilsController::validaCST('01'));
     $assertTrue(UtilsController::validaCST(6));
-    $assertSame(false, UtilsController::validaCST('99'));
+    // 49 e 99 são comuns no Simples e antes eram trocados por 06.
+    foreach (['49', '50', '56', '60', '67', '70', '75', '98', '99'] as $cst) {
+        $assertSame($cst, UtilsController::normalizaCST($cst));
+    }
+    $assertSame('06', UtilsController::normalizaCST(6));
+    $assertSame('06', UtilsController::normalizaCST('6'));
+    foreach (['00', '10', '48', '57', '68', '76', '97', '100', 'ab', '', ' ', '6.0', null, [], true] as $cst) {
+        $assertSame(null, UtilsController::normalizaCST($cst), 'CST ' . json_encode($cst) . ' deveria ser inválido.');
+    }
+
+    $errors = UtilsController::pisCofinsCstErrors(
+        ['cst_pis' => '10', 'cst_cofins' => '99', 'pis' => ['cst' => 'x'], 'cofins' => ['cst' => '01'], 'pis_cst' => null],
+        'produtos[0]'
+    );
+    $assertSame(2, count($errors));
+    $assertTrue(str_contains($errors[0], 'produtos[0].cst_pis: CST de PIS 10 inválido'));
+    $assertTrue(str_contains($errors[1], 'produtos[0].pis.cst: CST de PIS x inválido'));
+    $assertSame([], UtilsController::pisCofinsCstErrors(['cst_pis' => 6, 'cofins' => 'texto'], 'p'));
+    // Vazio é tratado como não informado (compatível com clientes que mandam "").
+    $assertSame([], UtilsController::pisCofinsCstErrors(['cst_pis' => '', 'cst_cofins' => ' ', 'pis' => ['cst' => '']], 'p'));
 });
 
 $test('valida CSOSN', static function () use ($assertTrue, $assertSame): void {
@@ -1094,6 +1114,64 @@ $test('validação da NF-e: cliente sem documento, modo de emissão, contingênc
     $assertTrue($hasTag($tags, 'bandeira'), 'Bandeira inválida deveria ser apontada.');
 });
 
+$test('NF-e: CST de PIS/COFINS chega ao XML com 2 dígitos e no grupo certo', static function () use ($assertSame, $fakeCompany, $nfePayload, $nfeBuilder): void {
+    $payload = $nfePayload();
+    $payload['produtos'][0] += ['cst_pis' => 6, 'cst_cofins' => '7'];
+    $payload['produtos'][1] += ['cst_pis' => '49', 'aliquota_pis' => 0.65, 'cst_cofins' => '99', 'aliquota_cofins' => 3];
+    $dom = new DOMDocument();
+    $dom->loadXML($nfeBuilder($payload, [['indPag' => 0, 'tPag' => '03', 'valorpago' => 11.00]], $fakeCompany())->build());
+    $cst = static fn(string $group, int $index): string => (string) $dom->getElementsByTagName($group)->item($index)?->getElementsByTagName('CST')->item(0)?->nodeValue;
+
+    // Antes: "6" não casava com nenhum grupo da NFePHP e 49/99 viravam 06.
+    $assertSame('06', $cst('PISNT', 0));
+    $assertSame('07', $cst('COFINSNT', 0));
+    $assertSame('49', $cst('PISOutr', 0));
+    $assertSame('99', $cst('COFINSOutr', 0));
+    $assertSame('0.04', (string) $dom->getElementsByTagName('PISOutr')->item(0)->getElementsByTagName('vPIS')->item(0)->nodeValue);
+    $assertSame('0.19', (string) $dom->getElementsByTagName('COFINSOutr')->item(0)->getElementsByTagName('vCOFINS')->item(0)->nodeValue);
+});
+
+$test('NF-e CRT 3: CST do bloco pis/cofins com 1 dígito sai com 2', static function () use ($assertSame): void {
+    $controller = new class extends CRT3Controller {
+        public function __construct()
+        {
+        }
+
+        public function pis(array $pis): object
+        {
+            $this->baseCalculo = 100.0;
+
+            return $this->generatePisData($pis, 1);
+        }
+
+        public function cofins(array $cofins): object
+        {
+            $this->baseCalculo = 100.0;
+
+            return $this->generateConfinsData($cofins, 1);
+        }
+    };
+
+    $assertSame('01', $controller->pis(['cst' => 1, 'aliquota_pis' => 1.65])->CST);
+    $assertSame('99', $controller->cofins(['cst' => '99', 'aliquota_cofins' => 7.6])->CST);
+    $assertSame('07', $controller->pis(['cst' => '', 'aliquota_pis' => 0])->CST);
+});
+
+$test('validação da NF-e recusa CST de PIS/COFINS fora da tabela em vez de trocar por 06', static function () use ($assertTrue, $assertSame, $fakeCompany, $nfePayload, $nfeBuilder, $validationTags, $hasTag): void {
+    $controller = $nfeBuilder($nfePayload(), [], $fakeCompany());
+    $payload = $nfePayload();
+    $payload['produtos'][0]['cst_pis'] = '10';
+    $payload['produtos'][1]['cofins'] = ['cst' => '100', 'aliquota_cofins' => 7.6];
+    $tags = $validationTags(fn() => $controller->validateContract($payload));
+    $assertTrue($hasTag($tags, 'produtos[0].cst_pis: CST de PIS 10 inválido'), 'cst_pis 10 deveria ser recusado.');
+    $assertTrue($hasTag($tags, 'produtos[1].cofins.cst: CST de COFINS 100 inválido'), 'cofins.cst 100 deveria ser recusado.');
+
+    $payload = $nfePayload();
+    $payload['produtos'][0]['cst_pis'] = '49';
+    $payload['produtos'][1]['cst_cofins'] = 6;
+    $assertSame(false, $hasTag($validationTags(fn() => $controller->validateContract($payload)), 'CST de'));
+});
+
 $test('CSOSN 101 exige alíquota de crédito e calcula o crédito', static function () use ($assertSame, $assertTrue): void {
     $controller = new class extends CRT1Controller {
         public function __construct()
@@ -1213,6 +1291,28 @@ $test('validação da NFC-e: pagamento insuficiente, documento do cliente e cont
     $assertTrue($hasTag($run($nfcePayload(['modoEmissao' => 9])), 'justificativa_contingencia'));
     $assertTrue($hasTag($run($nfcePayload(['modoEmissao' => 6])), 'modoEmissao'));
     $assertTrue($hasTag($run($nfcePayload(['produtos' => [['total' => 50]]])), 'produtos[0].total'));
+});
+
+$test('NFC-e: CST de PIS/COFINS com 2 dígitos no XML e recusa de CST inválido', static function () use ($assertSame, $assertTrue, $fakeCompany, $nfcePayload, $nfceController, $validationTags, $hasTag): void {
+    $payload = $nfcePayload();
+    $payload['produtos'][0] += ['pis_cst' => 6, 'cst_cofins' => '49', 'aliquota_cofins' => 3];
+    $controller = $nfceController($payload, $fakeCompany());
+    $build = new ReflectionMethod(CupomFiscalController::class, 'montarXml');
+    $build->setAccessible(true);
+    $build->invoke($controller);
+    $xmlProperty = new ReflectionProperty(CupomFiscalController::class, 'currentXML');
+    $xmlProperty->setAccessible(true);
+    $dom = new DOMDocument();
+    $dom->loadXML((string) $xmlProperty->getValue($controller));
+    $assertSame('06', (string) $dom->getElementsByTagName('PISNT')->item(0)?->getElementsByTagName('CST')->item(0)?->nodeValue);
+    $assertSame('49', (string) $dom->getElementsByTagName('COFINSOutr')->item(0)?->getElementsByTagName('CST')->item(0)?->nodeValue);
+
+    $validate = new ReflectionMethod(CupomFiscalController::class, 'validateEmissionData');
+    $validate->setAccessible(true);
+    $bad = $nfcePayload();
+    $bad['produtos'][0]['pis_cst'] = '57';
+    $tags = $validationTags(fn() => $validate->invoke($nfceController($bad, $fakeCompany())));
+    $assertTrue($hasTag($tags, 'produtos[0].pis_cst: CST de PIS 57 inválido'), 'pis_cst 57 deveria ser recusado na NFC-e.');
 });
 
 $test('chave de API é global: o ambiente vem do cadastro da empresa', static function () use ($assertSame, $assertTrue): void {

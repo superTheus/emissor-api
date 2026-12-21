@@ -200,6 +200,7 @@ class CupomFiscalController
           $errors[] = "{$path}.{$field}: CSOSN inválido. Use 101, 102, 103, 201, 202, 203, 300, 400, 500 ou 900.";
         }
       }
+      array_push($errors, ...UtilsController::pisCofinsCstErrors($product, $path));
       if (is_numeric($product['quantidade'] ?? null) && is_numeric($product['valor'] ?? null) && is_numeric($product['total'] ?? null)) {
         $expected = FiscalMath::itemTotal($product['quantidade'], $product['valor']);
         if (abs($expected - (float) $product['total']) > 0.01) {
@@ -658,7 +659,7 @@ class CupomFiscalController
     $rate = floatval($produto['aliquota_pis'] ?? 0);
     $std = new stdClass();
     $std->item = $item;
-    $std->CST = (string) ($produto['pis_cst'] ?? $produto['cst_pis'] ?? '07');
+    $std->CST = UtilsController::normalizaCST($produto['pis_cst'] ?? $produto['cst_pis'] ?? '07') ?? '07';
     $std->vBC = number_format($this->baseCalculo, 2, '.', '');
     $std->pPIS = number_format($rate, 4, '.', '');
     $std->vPIS = number_format($this->baseCalculo * ($rate / 100), 2, '.', '');
@@ -671,7 +672,7 @@ class CupomFiscalController
     $rate = floatval($produto['aliquota_cofins'] ?? 0);
     $std = new stdClass();
     $std->item = $item;
-    $std->CST = (string) ($produto['cofins_cst'] ?? $produto['cst_cofins'] ?? '07');
+    $std->CST = UtilsController::normalizaCST($produto['cofins_cst'] ?? $produto['cst_cofins'] ?? '07') ?? '07';
     $std->vBC = number_format($this->baseCalculo, 2, '.', '');
     $std->pCOFINS = number_format($rate, 4, '.', '');
     $std->vCOFINS = number_format($this->baseCalculo * ($rate / 100), 2, '.', '');

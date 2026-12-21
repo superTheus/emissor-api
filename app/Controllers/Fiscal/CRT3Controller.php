@@ -2,6 +2,7 @@
 
 namespace App\Controllers\Fiscal;
 
+use App\Controllers\UtilsController;
 use stdClass;
 
 /**
@@ -157,7 +158,8 @@ class CRT3Controller extends BaseFiscalController
 
     $std = new stdClass();
     $std->item = $item;
-    $std->CST = $pis['cst'];
+    // CST inválido é recusado na validação; vazio usa 07, como generatePisDataDefault.
+    $std->CST = UtilsController::normalizaCST($pis['cst'] ?? null) ?? '07';
     $std->vBC = number_format($this->baseCalculo, 2, ".", "");
     $std->pPIS = number_format($percentual_pis, 4, ".", "");
     $std->vPIS = number_format($valorPis, 2, ".", "");
@@ -194,7 +196,8 @@ class CRT3Controller extends BaseFiscalController
 
     $std = new stdClass();
     $std->item = $item;
-    $std->CST = $cofins['cst'];
+    // CST inválido é recusado na validação; vazio usa 07, como generateConfinsDataDefault.
+    $std->CST = UtilsController::normalizaCST($cofins['cst'] ?? null) ?? '07';
     $std->vBC = number_format($this->baseCalculo, 2, ".", "");
     $std->pCOFINS = number_format($percentual_cofins, 4, ".", "");
     $std->vCOFINS = number_format($valorCofins, 2, ".", "");

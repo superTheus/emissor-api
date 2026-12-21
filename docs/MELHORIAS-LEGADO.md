@@ -183,6 +183,13 @@ Revisão completa do fluxo de emissão. NF-e e NFC-e passam a compartilhar servi
 - **Não houve envio real à SEFAZ**: autorização, contingência SVC, offline e consulta de chave precisam ser homologados por UF.
 - A NFS-e mantém o incremento antigo de numeração (fora do escopo desta rodada).
 
+## CST de PIS/COFINS — 21/12/2026
+
+- `validaCST()` aceitava só `01` a `09`: CST `49` ou `99`, comuns no Simples, era trocado por `06` sem aviso no CRT 1.
+- O CST também ia ao XML sem o zero à esquerda (`"6"`), e a NFePHP, que escolhe o grupo comparando o texto, não montava o grupo de PIS/COFINS.
+- Agora vale a tabela completa (`01`–`09`, `49`–`56`, `60`–`67`, `70`–`75`, `98`, `99`), o CST é sempre normalizado para 2 dígitos (CRT 1, CRT 3 e NFC-e) e um valor fora da tabela responde `422` na validação da NF-e e da NFC-e.
+- Campo vazio ou ausente continua usando o padrão (`06` no CRT 1, `07` no CRT 3 e na NFC-e).
+
 ## Dependências
 
 Uma auditoria encontrou cinco advisories médios nas dependências HTTP transitivas. Foram atualizados:

@@ -429,22 +429,72 @@ CONF;
     return 0;
   }
 
+  /** CST de PIS/COFINS aceitos pelo leiaute da NF-e/NFC-e (tabela CST do PIS/COFINS). */
+  public const PIS_COFINS_CSTS = [
+    '01', '02', '03', '04', '05', '06', '07', '08', '09',
+    '49', '50', '51', '52', '53', '54', '55', '56',
+    '60', '61', '62', '63', '64', '65', '66', '67',
+    '70', '71', '72', '73', '74', '75', '98', '99',
+  ];
+
+  /** Campos do produto que informam CST de PIS/COFINS, por caminho. */
+  private const PIS_COFINS_CST_FIELDS = [
+    'cst_pis' => ['cst_pis'],
+    'pis_cst' => ['pis_cst'],
+    'pis.cst' => ['pis', 'cst'],
+    'cst_cofins' => ['cst_cofins'],
+    'cofins_cst' => ['cofins_cst'],
+    'cofins.cst' => ['cofins', 'cst'],
+  ];
+
   public static function validaCST($cst)
   {
-    $cst = str_pad((string) $cst, 2, '0', STR_PAD_LEFT);
-    $validCSTs = [
-      '01',
-      '02',
-      '03',
-      '04',
-      '05',
-      '06',
-      '07',
-      '08',
-      '09'
-    ];
+    return self::normalizaCST($cst) !== null;
+  }
 
-    return in_array($cst, $validCSTs);
+  /**
+   * CST de PIS/COFINS com 2 dígitos ("6" vira "06"), ou null se não existir
+   * na tabela. A NFePHP escolhe o grupo comparando o texto do CST, então ele
+   * precisa chegar sempre com 2 dígitos.
+   */
+  public static function normalizaCST($cst): ?string
+  {
+    if (is_bool($cst) || !is_scalar($cst) || !preg_match('/^\d{1,2}$/', trim((string) $cst))) {
+      return null;
+    }
+
+    $cst = str_pad(trim((string) $cst), 2, '0', STR_PAD_LEFT);
+
+    return in_array($cst, self::PIS_COFINS_CSTS, true) ? $cst : null;
+  }
+
+  /** Erros de validação dos CST de PIS/COFINS informados no produto. */
+  public static function pisCofinsCstErrors(array $product, string $path): array
+  {
+    $errors = [];
+    foreach (self::PIS_COFINS_CST_FIELDS as $label => $keys) {
+      $value = $product;
+      foreach ($keys as $key) {
+        if (!is_array($value) || !array_key_exists($key, $value)) {
+          continue 2;
+        }
+        $value = $value[$key];
+      }
+
+      // Vazio conta como não informado: o gerador usa o CST padrão.
+      if ($value !== null && !(is_string($value) && trim($value) === '') && self::normalizaCST($value) === null) {
+        $tax = str_contains($label, 'cofins') ? 'COFINS' : 'PIS';
+        $errors[] = sprintf(
+          '%s.%s: CST de %s %s inválido. Use 01 a 09, 49 a 56, 60 a 67, 70 a 75, 98 ou 99.',
+          $path,
+          $label,
+          $tax,
+          is_scalar($value) ? (string) $value : json_encode($value)
+        );
+      }
+    }
+
+    return $errors;
   }
 
   public static function validaCSOSN($csosn)
