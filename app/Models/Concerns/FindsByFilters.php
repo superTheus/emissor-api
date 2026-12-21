@@ -11,6 +11,15 @@ trait FindsByFilters
     return null;
   }
 
+  /**
+   * Condições fixas aplicadas a toda consulta (ex.: escopo da conta autenticada).
+   * Formato: [['sql' => 'conta_id = :__conta', 'params' => [':__conta' => 1]], ...]
+   */
+  protected function scopeConditions(): array
+  {
+    return [];
+  }
+
   protected function findByFilters($filters = [], $limit = null): array
   {
     if ($filters === null) {
@@ -33,11 +42,16 @@ trait FindsByFilters
     }
 
     $sql = "SELECT * FROM {$this->table}";
-    if ($filters !== []) {
-      $conditions = array_map(
-        static fn(string $column): string => "{$column} = :{$column}",
-        array_keys($filters)
-      );
+    $conditions = array_map(
+      static fn(string $column): string => "{$column} = :{$column}",
+      array_keys($filters)
+    );
+    $scopeParams = [];
+    foreach ($this->scopeConditions() as $scope) {
+      $conditions[] = $scope['sql'];
+      $scopeParams += $scope['params'];
+    }
+    if ($conditions !== []) {
       $sql .= ' WHERE ' . implode(' AND ', $conditions);
     }
 
@@ -60,6 +74,9 @@ trait FindsByFilters
     $statement = $this->conn->prepare($sql);
     foreach ($filters as $column => $value) {
       $statement->bindValue(":{$column}", $value);
+    }
+    foreach ($scopeParams as $name => $value) {
+      $statement->bindValue($name, $value);
     }
 
     if ($limit !== null) {

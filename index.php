@@ -8,14 +8,14 @@ date_default_timezone_set('America/Manaus');
 if ($_SERVER['REQUEST_METHOD'] == 'OPTIONS') {
     header('Access-Control-Allow-Origin: *');
     header('Access-Control-Allow-Methods: GET, POST, PATCH, PUT, DELETE, OPTIONS');
-    header('Access-Control-Allow-Headers: Origin, Content-Type, X-Auth-Token, Authorization');
+    header('Access-Control-Allow-Headers: Origin, Content-Type, X-Auth-Token, Authorization, X-Environment');
     header('HTTP/1.1 200 OK');
     exit;
 }
 
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, PATCH, PUT, DELETE, OPTIONS');
-header('Access-Control-Allow-Headers: Origin, Content-Type, X-Auth-Token, Authorization');
+header('Access-Control-Allow-Headers: Origin, Content-Type, X-Auth-Token, Authorization, X-Environment');
 
 use App\Routers\Routers;
 use App\Http\HttpException;

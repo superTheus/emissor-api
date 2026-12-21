@@ -294,6 +294,11 @@ CONF;
       }
 
       $company = new CompanyModel($companies[0]['id']);
+      if (!$company->getCertificado()) {
+        JsonResponse::error('Empresa sem certificado digital cadastrado.', 422);
+        return;
+      }
+
       $certificateContent = self::getCertificado($company->getCertificado());
       $certificate = self::openCertificate($certificateContent, $company->getSenha());
       if (!$certificate) {

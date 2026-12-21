@@ -4,6 +4,7 @@ namespace App\Controllers;
 
 use App\Http\JsonResponse;
 use App\Models\CompanyModel;
+use App\Models\Db;
 use App\Services\CompanyLogoStorage;
 
 final class CompanyController
@@ -55,6 +56,11 @@ final class CompanyController
         'cnpj', 'razao_social', 'uf', 'codigo_municipio', 'codigo_uf',
         'crt', 'certificado', 'senha',
       ]);
+
+      // O CNPJ é único na plataforma inteira, não só na conta.
+      if (Db::one('SELECT id FROM empresa WHERE cnpj = ?', [UtilsController::soNumero($data['cnpj'])])) {
+        throw new \InvalidArgumentException('Esta empresa (CNPJ) já está cadastrada.');
+      }
 
       if (array_key_exists('logo', $data) && $data['logo'] !== null) {
         if (!is_string($data['logo'])) {

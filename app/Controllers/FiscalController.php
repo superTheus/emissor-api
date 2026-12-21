@@ -12,6 +12,13 @@ use App\Models\CompanyModel;
 
 final class FiscalController
 {
+  private const HANDLERS = [
+    1 => CRT1Controller::class,
+    2 => CRT2Controller::class,
+    3 => CRT3Controller::class,
+    4 => CRT4Controller::class,
+  ];
+
   private array $data;
   private int $crt;
 
@@ -27,12 +34,16 @@ final class FiscalController
 
     $this->data = $data;
     $this->crt = $this->resolveCrtByCnpj($data['cnpj']);
-    $this->handlerClass();
+
+    if (!isset(self::HANDLERS[$this->crt])) {
+      throw new HttpException('CRT inválido ou não suportado.', 422, ['crt' => $this->crt]);
+    }
   }
 
   public function createNfe(bool $preview = false)
   {
-    return $this->handlerFor($this->data)->createNfe($preview);
+    // Só a emissão recebe o payload no construtor: ele valida e monta a NF-e.
+    return $this->handler($this->data)->createNfe($preview);
   }
 
   /**
@@ -42,30 +53,19 @@ final class FiscalController
    */
   public function cancelNfe(array $data)
   {
-    return $this->handlerFor(null)->cancelNfe($data);
+    return $this->handler()->cancelNfe($data);
   }
 
   public function gerarCC(array $data)
   {
-    return $this->handlerFor(null)->gerarCC($data);
+    return $this->handler()->gerarCC($data);
   }
 
-  private function handlerFor(?array $data): BaseFiscalController
+  private function handler(?array $data = null): BaseFiscalController
   {
-    $class = $this->handlerClass();
+    $class = self::HANDLERS[$this->crt];
+
     return new $class($data);
-  }
-
-  /** @return class-string<BaseFiscalController> */
-  private function handlerClass(): string
-  {
-    return match ($this->crt) {
-      1 => CRT1Controller::class,
-      2 => CRT2Controller::class,
-      3 => CRT3Controller::class,
-      4 => CRT4Controller::class,
-      default => throw new HttpException('CRT inválido ou não suportado.', 422, ['crt' => $this->crt]),
-    };
   }
 
   private function resolveCrtByCnpj(string $cnpj): int

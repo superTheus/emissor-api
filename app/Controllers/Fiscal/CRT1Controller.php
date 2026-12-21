@@ -42,87 +42,25 @@ class CRT1Controller extends BaseFiscalController
   }
 
   /**
-   * Gera dados do ICMS para Simples Nacional
+   * Gera dados do ICMS para Simples Nacional a partir do CSOSN do produto
+   * (cst_icms). CSOSN 101/201 exigem aliquota_credito: não há percentual padrão.
    */
   protected function generateIcmssnData($produto, $item)
   {
-    $std = new stdClass();
-    $std->item = $item;
-    $std->orig = isset($produto['origem']) ? $produto['origem'] : 0;
-    $cson = isset($produto['cst_icms']) ? $produto['cst_icms'] : '102';
-    $cson = UtilsController::validaCSOSN($cson) ? $cson : '102';
-    $std->CSOSN = $cson;
+    $csosn = (string) ($produto['cst_icms'] ?? '102');
+    $csosn = UtilsController::validaCSOSN($csosn) ? $csosn : '102';
+    $std = $this->buildIcmssn($produto, (int) $item, $csosn, (float) $this->baseCalculo);
 
-    switch ($std->CSOSN) {
-      case '101': // Tributada pelo Simples Nacional com permissão de crédito
-        $std->pCredSN = isset($produto['aliquota_credito']) ? $produto['aliquota_credito'] : 3.00;
-        $std->vCredICMSSN = number_format($this->baseCalculo * ($std->pCredSN / 100), 2, ".", "");
-        break;
-
-      case '102': // Tributada pelo Simples Nacional sem permissão de crédito
-      case '103': // Isenção do ICMS no Simples Nacional para faixa de receita bruta
-      case '300': // Imune
-      case '400': // Não tributada pelo Simples Nacional
-        // Nenhum campo adicional necessário para estes CSOSNs
-        break;
-
-      case '201': // Com permissão de crédito e com cobrança do ICMS por ST
-      case '202': // Sem permissão de crédito e com cobrança do ICMS por ST
-      case '203': // Isenção do ICMS e com cobrança do ICMS por ST
-        $std->modBCST = 4; // Margem Valor Agregado
-        $std->pMVAST = isset($produto['mva']) ? $produto['mva'] : 0.00;
-        $std->pRedBCST = isset($produto['reducao_st']) ? $produto['reducao_st'] : 0.00;
-        $std->vBCST = isset($produto['base_st']) ? $produto['base_st'] : 0.00;
-        $std->pICMSST = isset($produto['aliquota_st']) ? $produto['aliquota_st'] : 0.00;
-        $std->vICMSST = isset($produto['valor_st']) ? $produto['valor_st'] : 0.00;
-
-        if ($std->CSOSN == '201') {
-          $std->pCredSN = isset($produto['aliquota_credito']) ? $produto['aliquota_credito'] : 3.00;
-          $std->vCredICMSSN = number_format($this->baseCalculo * ($std->pCredSN / 100), 2, ".", "");
-        }
-        break;
-
-      case '500': // ICMS cobrado anteriormente por substituição tributária
-        $std->vBCSTRet = isset($produto['base_retida']) ? $produto['base_retida'] : 0.00;
-        $std->pST = isset($produto['aliquota_st_retida']) ? $produto['aliquota_st_retida'] : 0.00;
-        $std->vICMSSTRet = isset($produto['valor_st_retido']) ? $produto['valor_st_retido'] : 0.00;
-        break;
-
-      case '900': // Outros
-        $std->modBC = $produto['mod_bc_icms'] ?? 0;
-        $std->vBC = $this->baseCalculo;
-        $std->pRedBC = isset($produto['reducao']) ? $produto['reducao'] : 0.00;
-        $std->pICMS = isset($produto['aliquota_icms']) ? $produto['aliquota_icms'] : 0.00;
-        $std->vICMS = $this->baseCalculo * ($std->pICMS / 100);
-        $this->totalIcms += floatval($std->vICMS);
-        $this->totalImposto += floatval($std->vICMS);
-        $this->totalImpostoProduto += floatval($std->vICMS);
-        // ST se houver
-        if (isset($produto['st']) && $produto['st'] === true) {
-          $std->modBCST = 4;
-          $std->pMVAST = isset($produto['mva']) ? $produto['mva'] : 0.00;
-          $std->pRedBCST = isset($produto['reducao_st']) ? $produto['reducao_st'] : 0.00;
-          $std->vBCST = isset($produto['base_st']) ? $produto['base_st'] : 0.00;
-          $std->pICMSST = isset($produto['aliquota_st']) ? $produto['aliquota_st'] : 0.00;
-          $std->vICMSST = isset($produto['valor_st']) ? $produto['valor_st'] : 0.00;
-        }
-
-        // Crédito
-        $std->pCredSN = isset($produto['aliquota_credito']) ? $produto['aliquota_credito'] : 0.00;
-        $std->vCredICMSSN = $this->baseCalculo * ($std->pCredSN / 100);
-        break;
-
+    if ($csosn === '900') {
+      $valorIcms = (float) $std->vICMS;
+      $this->totalIcms += $valorIcms;
+      $this->totalImposto += $valorIcms;
+      $this->totalImpostoProduto += $valorIcms;
     }
 
-    // Cálculo do valor do ICMS para fins de totalização
-    if (in_array($std->CSOSN, ['101', '201', '900']) && isset($std->vCredICMSSN)) {
-      $this->valorIcms = $std->vCredICMSSN;
+    if (isset($std->vCredICMSSN)) {
+      $this->valorIcms = (float) $std->vCredICMSSN;
     }
-
-    // $this->totalImposto += floatval($std->vCredICMSSN);
-    // $this->totalImposto += floatval($std->vICMS);
-    // $this->totalImposto += floatval($std->vICMSST);
-    // $this->totalImposto += floatval($std->vBCST);
 
     return $std;
   }
@@ -162,8 +100,8 @@ class CRT1Controller extends BaseFiscalController
     $std->cClassTrib = $produto['cclasstrib_ibscbs'] ?? '000001';
 
     // Base de cálculo
-    $std->vBC = $this->baseCalculo;
-    $this->baseIBS += $std->vBC;
+    $std->vBC = number_format((float) $this->baseCalculo, 2, '.', '');
+    $this->baseIBS += (float) $std->vBC;
 
     /**
      * ==============================
