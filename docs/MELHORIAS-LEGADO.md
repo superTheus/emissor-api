@@ -209,7 +209,7 @@ Não foram executadas chamadas reais à SEFAZ ou NFS-e. O banco configurado cont
 
 ## Pendências que exigem decisão de arquitetura
 
-1. Respeitar a decisão de 04/11/2026: o emissor está público, sem API_TOKEN obrigatório. Reintrodução de autenticação exige nova decisão do usuário.
+1. ~~Respeitar a decisão de 04/11/2026 (emissor público).~~ Substituída em 04/12/2026 por contas, sessão e chave de API; ver [`CONTAS-CHAVES-WEBHOOKS.md`](CONTAS-CHAVES-WEBHOOKS.md).
 2. ~~Reservar numeração fiscal com lock.~~ Feito para NF-e/NFC-e em 07/12/2026; falta a NFS-e.
 3. Fixar versões estáveis dos SDKs fiscais que ainda usam `dev-master`.
 4. Criar migrations do schema e constraints de unicidade por empresa/modelo/ambiente/série/número.

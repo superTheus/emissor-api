@@ -8,7 +8,7 @@ snapshot_date: 2026-07-15
 events_query_update: 2026-07-28
 base_snapshot_commit: 851af55
 current_code_commit_reviewed: 6997428
-findings_status_update: 2026-12-21 (EVT-001, EVT-002 e NUM-001 corrigidos; ver tabela da seção 10)
+findings_status_update: 2026-12-21 (todos os findings revisados contra o código; abertos ou parciais: NUM-002, OPS-001, TAX-007, API-002, DEP-001; ver seção 10)
 analysis_type: static, complete for app/Controllers + app/Models + app/Routers
 runtime_side_effects_executed: false
 database_schema_status: inferred_from_models; configured DB host unavailable
@@ -22,7 +22,7 @@ precedence: MELHORIAS-LEGADO.md overrides changed behavior in this pre-refactor 
 1. O código e `docs/MELHORIAS-LEGADO.md` são as fontes vigentes; este arquivo preserva o mapa profundo do snapshot anterior à refatoração.
 2. A remoção da autenticação de 04/11/2026 foi substituída em 04/12/2026 por contas, sessão do painel e chave de API (`ms_key_`), com escopo por conta. O ambiente de emissão vem de `empresa.tpamb`, não da chave. Fonte vigente: `docs/CONTAS-CHAVES-WEBHOOKS.md`.
 3. Não emita/cancele documento real para testar; há efeito fiscal externo.
-4. Respostas nem sempre são JSON válido: há closures/erros em texto e Models imprimem erros PDO.
+4. As respostas são JSON (`JsonResponse`); JSON malformado no body retorna `400` antes do controller. Models não imprimem mais erros PDO.
 5. Preserve URLs grafadas no código, inclusive `/fiscal/certicate`.
 6. Não invente tipos/constraints SQL. Só nomes de tabelas/colunas estão confirmados pelos Models.
 7. `tpamb === 1` seleciona produção; outros valores usam campos de homologação na maioria dos fluxos.
@@ -130,7 +130,7 @@ missing_request_or_cnpj: HTTP 400 + exit
 | 30 | POST | `/unidades/` | `UnidadesController::find` | `SearchEnvelope`; limit ignorado | rows ou 404 |
 | 31 | POST | `/estados/` | `EstadosController::find` | `SearchEnvelope` | objeto se 1, senão array |
 | 32 | POST | `/estados/{uf}` | mesmo | path → filtro | objeto ou `[]` |
-| 33 | GET | `/estados/{uf}` | `EstadosController::findunique` | path | primeiro ou 401 texto |
+| 33 | GET | `/estados/{uf}` | `EstadosController::findunique` | path | primeiro ou 404 JSON |
 | 34 | POST | `/municipios/` | `MunicipiosController::find` | `SearchEnvelope` | rows[] |
 | 35 | GET | `/municipios/{uf}/{cidade}` | estado + `findunique` | path exato | primeiro; erros 404/401 |
 | 36 | POST | `/municipios/{uf}` | `MunicipiosController::findByUf` | path | municípios[] |
@@ -324,7 +324,7 @@ emit_CRT: força string '4'
 
 #### Combustível, todos os CRTs
 
-`codigo_anp` não vazio ativa o ramo. Campos diretos: `codigo_anp`, `descricao_anp`, `gpl_percentual`, `gas_percentual_nacional`, `valor_partida`, `quantidade`. ICMS é hardcoded com valores de exemplo, não calculado.
+`codigo_anp` não vazio ativa o ramo. Campos diretos: `codigo_anp`, `descricao_anp`, `gpl_percentual`, `gas_percentual_nacional`, `valor_partida`, `quantidade`. O ICMS vem do bloco obrigatório `icms_combustivel` do produto (CST e campos monofásicos encaminhados à NFePHP); não há mais valores fixos.
 
 ### 4.4 NFCeRequest
 
@@ -434,7 +434,7 @@ EventoFilter:
 ```text
 FiscalController: valida CNPJ → busca empresa → escolhe CRT
 BaseFiscalController: identifica PF/PJ → Make(10) → empresa/cert/Tools modelo 55
-→ resolve pagamentos → sefazStatus (não 107: tpEmis 9 + warning) → chave
+→ resolve pagamentos → contingência SVC se modoEmissao 6/7 → chave (cNF aleatório) → numeração travada por FiscalSequence
 createNfe: tags ide/emit/dest → produtos+tributos CRT → totais/transporte/pagamento
 → preview: render/save e parar
 → emissão: assinar → enviar lote síncrono → tratar 100/103/104/105
@@ -772,7 +772,7 @@ common_limitations:
   - testes locais; não chamam a SEFAZ
   - não garantem aceitação da cadeia no TLS da SEFAZ
   - não consultam revogação nem status dos webservices
-auth: público, sem token, conforme decisão do usuário em 04/11/2026
+auth: chave de API, sessão ou ADMIN_API_TOKEN (API_AUTH_MODE=required, padrão); escopo por conta
 public_path_typo: certicate é o path real por compatibilidade
 ```
 
@@ -802,14 +802,14 @@ update:
 ```yaml
 findOnly: retorno interno; desempacota exatamente 1 row
 find: resposta; desempacota exatamente 1 row; vazio fica []
-findunique: primeiro row; ausente lança e retorna HTTP 401 texto
+findunique: primeiro row; ausente => HTTP 404 JSON
 ```
 
 ### `MunicipiosController`
 
 ```yaml
 find: busca genérica
-findunique: primeiro row; ausente => HTTP 401 texto
+findunique: primeiro row; ausente => HTTP 404 JSON
 findByUf: EstadosController::findOnly(uf, limit 1) -> MunicipioModel::find(id_estado)
 router_city_lookup: repete resolução de estado e procura nome exato + id_estado
 ```
@@ -877,10 +877,10 @@ Split importante de certificado:
 ### `Connection`
 
 ```yaml
-dsn: mysql:host={DB_SERVER};dbname={DB_NAME};charset=utf8
+dsn: mysql:host={DB_SERVER};dbname={DB_NAME};charset=utf8mb4
 PDO_ERRMODE: EXCEPTION
 PDO_EMULATE_PREPARES: false
-failure: captura PDOException e retorna string de erro, não conexão/exception
+failure: variável de ambiente ausente ou PDOException lançam exceção; não retorna string
 closeConnection: internal connection = null
 ```
 
@@ -985,39 +985,41 @@ common:
 
 ## 10. Findings canônicos
 
-| ID | Severidade | Local | Comportamento/impacto |
-|---|---|---|---|
-| SEC-001 | crítica | entrypoint/router | API pública por decisão explícita do usuário em 04/11/2026; não há autenticação |
-| SEC-002 | crítica | erro NFC-e | CSC pode ir na resposta |
-| NUM-001 | ~~crítica~~ corrigido | `NotaServicoController::atualizaNumero` | corrigido em 14/07/2026 (6997428): grava `numero_nfse`/`numero_nfse_homologacao`; a NFS-e ainda não usa lock |
-| NUM-002 | crítica | todos os contadores | sem transação/lock; corrida duplica número |
-| TAX-001 | crítica | `addICMSCombTag` | valores fiscais de combustível hardcoded |
-| SQL-001 | alta | `UnidadesModel::find` | injeção SQL por key/value do filtro |
-| SQL-002 | alta | demais `find` | nomes de coluna não allowlisted |
-| DB-001 | alta | `Connection` | retorna string ao falhar conexão |
-| DB-002 | alta | Models | capturam/imprimem PDO; JSON malformado ou falso 200 |
-| TAX-002 | alta | CRT2/CRT3 | `valorIcms` não é somado a `totalIcms` |
-| TAX-003 | alta | CRT3 | IPI/PIS/COFINS não alimentam consistentemente totais |
-| TAX-004 | alta | NFC-e | vNF/vProd ignoram ajustes finais de frete/desconto/acréscimo |
-| TAX-005 | alta | NFC-e | ICMSSN usado mesmo em CRT 2/3 |
-| TAX-006 | alta | CRT1 IBS/CBS | `totalIBS` inclui produto e CBS, emitido como vIBS |
-| NFE-001 | alta | Base | tpEmis 9 selecionado, mas envio continua online; contingência incompleta |
-| NFCE-001 | alta | lote assíncrono | `processarLote` usa resposta local; merge usa `$this->response` antigo |
-| EVT-001 | ~~alta~~ corrigido | `FiscalController`/Base | corrigido em 07/12/2026 (f9c7023): cancelamento/CC-e criam o handler sem dados e não passam pela validação de emissão |
-| EVT-002 | ~~alta~~ corrigido | cancelamento/CC-e | corrigido em 07/12/2026: o resultado vem de `retEvento.infEvento.cStat` (cancelamento 135/155, CC-e 135/136) |
-| OPS-001 | alta | repo | sem testes, migrations, idempotência, logs/reconciliação |
-| TAX-007 | média | `validaCST` | pad 3 vs lista 2 dígitos; fallback constante |
-| NFE-002 | média | total NF-e | desconto calculado é sobrescrito por vDesc=0 |
-| NFE-003 | média | transporte | transportadora só se modFrete `=== 9`, provável inversão |
-| NFSE-001 | média | sucesso NFS-e | exige inteiro 201; string `"201"` falha |
-| CERT-001 | média | empresa | PFX salvo antes de validar; órfãos |
-| CERT-002 | média | emissão | teste suporta legacy, emissão usa readPfx direto |
-| MODEL-001 | média | evento constructor | chave recebida, query usa id unset |
-| MODEL-002 | média | hydrators | não verificam fetch falso |
-| API-001 | média | geral | texto/JSON/status inconsistentes; missing unique = 401 |
-| API-002 | média | eventos | limites máximos de `xJust`/`xCorrecao`, chave de 44 dígitos e máximo de 20 CC-e não são pré-validados |
-| DEP-001 | média | composer | SDKs fiscais em dev-master |
-| API-004 | baixa | rota | typo `certicate` faz parte do contrato |
+Revisados contra o código em 21/12/2026 (commit `4a38e9e`). A coluna Estado diz se o achado ainda vale; a severidade é a original do snapshot. Achados corrigidos ficam na tabela para rastreabilidade.
+
+| ID | Severidade | Estado | Local | Comportamento/impacto |
+|---|---|---|---|---|
+| SEC-001 | crítica | corrigido (04/12/2026) | entrypoint/router | era API pública sem autenticação; hoje `/company/*` e `/fiscal/*` exigem chave de API, sessão ou `ADMIN_API_TOKEN` com `API_AUTH_MODE=required` (padrão), e os Models filtram por conta |
+| SEC-002 | crítica | corrigido | erro NFC-e | o CSC não vai mais na resposta; a falta de CSC/CSCId vira `422` sem o valor |
+| NUM-001 | crítica | corrigido (14/07/2026) | `NotaServicoController::atualizaNumero` | grava `numero_nfse`/`numero_nfse_homologacao`; antes gravava em NF-e |
+| NUM-002 | crítica | **parcial** | contadores | NF-e e NFC-e usam `FiscalSequence` (`GET_LOCK` por emitente/modelo/ambiente e `GREATEST`) desde 07/12/2026; a **NFS-e continua sem lock** e duas DPS simultâneas podem receber o mesmo número |
+| TAX-001 | crítica | corrigido | `addICMSCombTag` | sem valores fixos; produto com `codigo_anp` exige o bloco `icms_combustivel` (NF-e e NFC-e) |
+| SQL-001 | alta | corrigido | `UnidadesModel::find` | usa `FindsByFilters`, com prepared statements |
+| SQL-002 | alta | corrigido | `find` dos Models | `FindsByFilters` valida colunas por `filterableColumns()`; filtro fora da lista vira `422` |
+| DB-001 | alta | corrigido | `Connection` | PDO com exceções; falha de conexão lança erro em vez de retornar string |
+| DB-002 | alta | corrigido | Models | não imprimem mais PDO; hydrators conferem registro inexistente |
+| TAX-002 | alta | corrigido | CRT2/CRT3 | `valorIcms` é somado a `totalIcms` |
+| TAX-003 | alta | corrigido | CRT3 | `ICMSTot` é calculado pela NFePHP a partir dos itens, incluindo IPI/PIS/COFINS |
+| TAX-004 | alta | corrigido | NFC-e | frete, desconto e acréscimo vão por item (`vFrete`/`vDesc`/`vOutro`) e entram em `vNF` |
+| TAX-005 | alta | corrigido | NFC-e | CRT 1/4 usam ICMSSN; CRT 2/3 usam ICMS CST |
+| TAX-006 | alta | corrigido | CRT1 IBS/CBS | `totalIBS` soma só `vIBSUF` + `vIBSMun` |
+| NFE-001 | alta | corrigido (07/12/2026) | Base | contingência SVC-AN/SVC-RS (`modoEmissao` 6/7) via NFePHP; `tpEmis 9` não é mais ativado automaticamente |
+| NFCE-001 | alta | corrigido | lote assíncrono | a resposta do recibo fica em `$this->response`, e o polling tem limite de 5 ciclos |
+| EVT-001 | alta | corrigido (07/12/2026, `f9c7023`) | `FiscalController`/Base | cancelamento/CC-e criam o handler sem dados e não passam pela validação de emissão |
+| EVT-002 | alta | corrigido (07/12/2026) | cancelamento/CC-e | o resultado vem de `retEvento.infEvento.cStat` (cancelamento 135/155, CC-e 135/136) |
+| OPS-001 | alta | **parcial** | repo | há testes (`tests/`), migrations incrementais (`database/`), pendências com worker e deploy (`.github/workflows/deploy.yml`); **faltam o schema base versionado e as constraints de unicidade** por empresa/modelo/ambiente/série/número |
+| TAX-007 | média | **aberto** | `validaCST` / CRT1 | a validação completa para 2 dígitos, mas: (1) a lista só aceita `01`–`09`, então CST de PIS/COFINS como `49` ou `99` (comuns no Simples) é trocado por `06` sem aviso; (2) o CRT1 usa o valor original, sem o pad, e `"6"` vai ao XML como `6` |
+| NFE-002 | média | corrigido | total NF-e | desconto vai por item (`vDesc`) e o total é calculado pela NFePHP |
+| NFE-003 | média | corrigido | transporte | transportadora é gerada quando `modFrete !== 9` |
+| NFSE-001 | média | corrigido | sucesso NFS-e | `(int) codigo === 201` aceita inteiro ou string numérica |
+| CERT-001 | média | corrigido | empresa | PFX inválido é removido logo após a validação falhar |
+| CERT-002 | média | corrigido | emissão | `SefazTools` usa `readPfxForNFePHP`, o mesmo conversor compatível com legacy do teste |
+| MODEL-001 | média | corrigido | `EmissoesEventosModel` | o construtor consulta pela chave |
+| MODEL-002 | média | corrigido | hydrators | conferem fetch falso antes de ler índices |
+| API-001 | média | corrigido | geral | respostas JSON consistentes; estado/município ausente é `404` |
+| API-002 | média | **aberto** | eventos | só o mínimo de 15 caracteres é validado; faltam o máximo de `xJust` (255) e `xCorrecao` (1000), o formato de 44 dígitos da chave e o limite de 20 CC-e por nota. A chave precisa existir em `emissoes` (senão `404`), então o efeito é a SEFAZ rejeitar em vez de um `422` local |
+| DEP-001 | média | **aberto** | composer | `nfephp-org/sped-nfe` e `nfephp-org/sped-da` continuam em `dev-master` |
+| API-004 | baixa | mantido por contrato | rota | typo `certicate` faz parte do contrato público |
 
 ## 11. Orientação de alteração segura
 
@@ -1212,11 +1214,11 @@ Esta seção torna explícita a cobertura método a método. Getters/setters de 
 | emitente | `generateDataCompany`, `generateDataAddress` | tags emitente/endereço cadastral |
 | destinatário | `generateClientData`, `generateClientAddressData` | CPF/CNPJ, IE e endereço do cliente |
 | produto | `generateProductData`, `generateProdutoInfoAdicional`, `generateImpostoData` | produto, info adicional e total tributário por item |
-| combustível | `addCombustivelTag`, `addICMSCombTag` | ANP e ICMS hardcoded |
+| combustível | `addCombustivelTag`, `addICMSCombTag` | ANP e ICMS vindos do bloco `icms_combustivel` do produto |
 | totais | `generateIcmsTot`, `generateNFTotal` | ICMSTot e total IBS/CBS |
 | adicionais | `generateIcmsInfo`, `generateReferencia`, `generateAutXMLData` | observação, chave referenciada e autorizado XML |
 | transporte | `generateFreteData`, `generateTransportadoraData`, `generateVeiculoData`, `generateVolumeData`, `rateioFrete` | frete, transportador, veículo, volumes e rateio |
-| pagamento | `generateFaturaData`, `generatePagamentoData` | troco e detalhe; cartão recebe integração não integrada/hardcoded |
+| pagamento | `generateFaturaData`, `generatePagamentoData` | troco e detalhe; cartão com `tpIntegra=2` e `cnpj_credenciadora`/`bandeira`/`autorizacao` opcionais e validados |
 | técnico | `generateResponsavelTecnico` | dados fixos do integrador |
 | contingência | `svcContingency` | SVC-AN/SVC-RS conforme `modoEmissao` e UF |
 | retorno | `analisaRetorno`, `processarLote`, `loteProcessado`, `processarEmissao`, `processarPreview`; `emitirComNumeracao` (trait `HandlesSefazAuthorizationResponse`) | numeração travada, máquina de status, protocolo, DANFE e resposta |
@@ -1239,7 +1241,7 @@ Esta seção torna explícita a cobertura método a método. Getters/setters de 
 | configuração | `setConfig`, `montaChave` | configuração NFePHP modelo 65 e chave |
 | IDE/partes | `generateIdeData`, `generateDataCompany`, `generateDataAddress`, `generateClientData`, `generateClientAddressData` | tags principais |
 | produto | `generateProductData`, `generateProdutoInfoAdicional`, `generateImpostoData`, `generateIcmssnData`, `resolveCSOSN` | item e tributação simplificada |
-| combustível | `addCombustivelTag`, `addICMSCombTag` | ANP e imposto hardcoded |
+| combustível | `addCombustivelTag`, `addICMSCombTag` | ANP e ICMS vindos do bloco `icms_combustivel` do produto |
 | totais/pagamento | `generateIcmsTot`, `generateIcmsInfo`, `generateFreteData`, `generateFaturaData`, `generatePagamentoData` | fechamento do cupom |
 | técnico | `generateReponsavelTecnicp` | dados fixos; nome contém typos no código |
 | retorno | `analisaRetorno`, `processarLote`, `loteProcessado`, `processarEmissao`; `emitirComNumeracao` (trait `HandlesSefazAuthorizationResponse`) | numeração travada, status/protocolo/DANFCE |
