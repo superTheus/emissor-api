@@ -46,10 +46,13 @@ final class FiscalController
     return $this->handler($this->data)->createNfe($preview);
   }
 
+  /**
+   * Eventos (cancelamento e carta de correção) não carregam dados de emissão:
+   * o handler é criado sem dados para não passar pela validação de emissão, e
+   * o próprio evento valida seus campos e carrega a empresa pelo CNPJ.
+   */
   public function cancelNfe(array $data)
   {
-    // Cancelamento e CC-e não têm produtos nem cliente; o handler carrega a
-    // empresa e o certificado sozinho a partir do CNPJ do payload.
     return $this->handler()->cancelNfe($data);
   }
 
