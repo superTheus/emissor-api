@@ -41,9 +41,10 @@ cors:
   origin: '*'
   methods: [GET, POST, PATCH, PUT, DELETE, OPTIONS]
 authentication:
-  mode: public
-  token_required: false
-  updated_on: 2026-11-04
+  mode: required  # API_AUTH_MODE; optional libera acesso sem credencial (transição)
+  token_required: true  # sessão do painel ou chave ms_key_ (Authorization: Bearer)
+  environment: empresa.tpamb
+  updated_on: 2026-12-04
 storage:
   certificates: app/storage/certificados
   company_logos: app/storage/logos

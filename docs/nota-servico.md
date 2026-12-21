@@ -9,7 +9,7 @@ O controller:
 - Carrega automaticamente os dados da empresa (certificado, CNPJ, município, regime tributário) a partir do CNPJ informado.
 - Monta a DPS (Declaração de Prestação de Serviços), assina digitalmente e envia para a API Nacional.
 - Persiste a emissão na tabela `emissoes` com `tipo = 'NFSE'`.
-- Utiliza o campo `serie_nfe` / `numero_nfe` da empresa como contador de série/número da NFS-e (compartilhado enquanto não houver campo dedicado no banco).
+- Usa os campos próprios da empresa como contador da NFS-e: `serie_nfse` / `numero_nfse` em produção e `serie_nfse_homologacao` / `numero_nfse_homologacao` em homologação.
 
 ---
 
@@ -59,8 +59,8 @@ Se não informada, os valores abaixo serão usados como padrão.
 | `xInfComp`         | string | `observacao`     | Informações complementares                                                |
 | `cIntContrib`      | string | `""`             | Código interno (ID da venda no sistema)                                   |
 | `dCompet`          | string | data atual       | Data de competência (`Y-m-d`)                                             |
-| `serie`            | int    | série NFe da empresa | Série da DPS                                                          |
-| `numero`           | int    | número NFe da empresa | Número da DPS                                                        |
+| `serie`            | int    | série NFS-e da empresa | Série da DPS                                                        |
+| `numero`           | int    | número NFS-e da empresa | Número da DPS                                                      |
 | `tribISSQN`        | int    | `1`              | Tributação ISSQN (1 = tributado)                                          |
 | `tpRetISSQN`       | int    | `1`              | Tipo de retenção ISSQN (1 = próprio município)                            |
 | `pTotTribSN`       | float  | `0.00`           | Percentual total tributos Simples Nacional                                |
@@ -238,6 +238,6 @@ Content-Type: application/json
 
 - **Ambiente**: controlado pelo campo `tpamb` no cadastro da empresa (1 = Produção, 2 = Homologação).
 - **Certificado**: lido diretamente de `app/storage/certificados/{nome_do_arquivo}` cadastrado na empresa.
-- **Série e Número**: compartilhados com a NFe enquanto não houver coluna dedicada no banco. É possível sobrescrever via `servico.serie` e `servico.numero` no payload.
+- **Série e Número**: vêm de `serie_nfse*` / `numero_nfse*` da empresa, conforme o ambiente, e não são mais compartilhados com a NF-e. É possível sobrescrever via `servico.serie` e `servico.numero` no payload. Após a autorização, o número da NFS-e do ambiente é incrementado.
 - **Persistência**: a NFS-e é salva na tabela `emissoes` com `tipo = 'NFSE'`, mesma estrutura das NFe/NFC-e.
 - **cTribNac**: código de tributação nacional. Consulte o e-CAC ou a prefeitura municipal para obter o código correto para cada tipo de serviço. Exemplo: `010701` = Suporte técnico, manutenção e outros serviços em TI.
