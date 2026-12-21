@@ -19,7 +19,7 @@ final class ApiKeyController
 
   public function list(): void
   {
-    $rows = $this->keys->list(AuthContext::accountId(), AuthContext::environment());
+    $rows = $this->keys->list(AuthContext::accountId());
     JsonResponse::send(array_map([ApiKeyModel::class, 'present'], $rows));
   }
 
@@ -39,12 +39,11 @@ final class ApiKeyController
     $v->validate();
 
     $accountId = AuthContext::accountId();
-    $environment = AuthContext::environment();
-    if ($this->keys->countActive($accountId, $environment) >= ApiKeyModel::MAX_ACTIVE_PER_ENVIRONMENT) {
-      throw new HttpException('Limite de 10 chaves ativas por ambiente atingido. Revogue uma chave para gerar outra.', 422);
+    if ($this->keys->countActive($accountId) >= ApiKeyModel::MAX_ACTIVE) {
+      throw new HttpException('Limite de ' . ApiKeyModel::MAX_ACTIVE . ' chaves ativas atingido. Revogue uma chave para gerar outra.', 422);
     }
 
-    [$key, $secret] = $this->keys->create($accountId, $environment, $name, $expiresAt);
+    [$key, $secret] = $this->keys->create($accountId, $name, $expiresAt);
     JsonResponse::send(ApiKeyModel::present($key) + ['secret' => $secret], 201);
   }
 

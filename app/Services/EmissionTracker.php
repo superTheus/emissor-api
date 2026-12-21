@@ -16,7 +16,7 @@ final class EmissionTracker
   public static function ownership(string $cnpj): array
   {
     $company = Db::one('SELECT conta_id, tpamb FROM empresa WHERE cnpj = ?', [UtilsController::soNumero($cnpj)]);
-    $tpamb = AuthContext::tpambOverride() ?? ($company['tpamb'] ?? 2);
+    $tpamb = $company['tpamb'] ?? 2;
 
     return [
       'conta_id' => isset($company['conta_id']) ? (int) $company['conta_id'] : null,

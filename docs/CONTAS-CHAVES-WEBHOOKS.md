@@ -15,6 +15,8 @@ Este documento descreve a camada comercial do emissor: contas de clientes, sess�
 
    Ela cria `contas`, `contas_sessoes`, `contas_senha_resets`, `api_chaves`, `webhooks`, `webhook_entregas` e `emissoes_rejeicoes`. Também acrescenta `empresa.conta_id`, `empresa.logo` e as colunas `conta_id`, `ambiente`, `status`, `valor`, `destinatario` e `created_at` em `emissoes`. As emissões antigas recebem o ambiente atual da empresa, e as que têm evento de cancelamento ficam com status `cancelada`.
 
+   Depois rode `database/2026-12-21-001-chave-api-global.sql`, que tira o ambiente das chaves de API (seção 2).
+
 3. Configure o `.env` (veja `.env.example`):
 
    | Variável | Uso |
@@ -40,22 +42,23 @@ O `.htaccess` repassa o cabeçalho `Authorization` ao PHP. Em nginx/php-fpm, ele
 | Tipo | Formato | Onde vale | Guardado como |
 |---|---|---|---|
 | Sessão do painel | 64 hex | rotas do painel e rotas fiscais | SHA-256; expira 30 dias após o último uso |
-| Chave de API | `ms_test_` ou `ms_live_` + 40 caracteres | só `/company/*` e `/fiscal/*` | SHA-256 + 4 últimos caracteres |
+| Chave de API | `ms_key_` + 40 caracteres (antigas: `ms_test_`/`ms_live_`) | só `/company/*` e `/fiscal/*` | SHA-256 + 4 últimos caracteres |
 | Token admin | `ADMIN_API_TOKEN` | `/company/*` e `/fiscal/*`, sem escopo | só no `.env` |
 
 Todas vão em `Authorization: Bearer <credencial>`.
 
-- A chave define a conta **e o ambiente**. `ms_test_` força `tpAmb=2` e `ms_live_` força `tpAmb=1`, independentemente do `tpamb` da empresa (`CompanyModel::getTpamb()` usa `AuthContext::tpambOverride()`).
-- Com sessão ou token admin, o ambiente vem do cabeçalho `X-Environment: sandbox|production` (padrão `sandbox`). Na emissão vale o `tpamb` cadastrado na empresa.
+- A chave define só a **conta** e vale para todas as empresas dela. Quem decide homologação (`tpAmb=2`) ou produção (`tpAmb=1`) é o `tpamb` cadastrado em cada empresa: a mesma chave emite em produção para uma empresa e em homologação para outra. Para levar uma empresa à produção, basta mudar o `tpamb` dela. Desde 21/12/2026 (antes o prefixo `ms_test_`/`ms_live_` forçava o ambiente). As chaves antigas continuam valendo e seguem a regra nova.
+- Com chave de API, as consultas de emissões (`/fiscal/emissoes`, eventos) trazem os dois ambientes; cada emissão informa o seu em `ambiente`.
+- Com sessão ou token admin, o cabeçalho `X-Environment: sandbox|production` (padrão `sandbox`) escolhe o ambiente **exibido** no painel: emissões, rejeições e webhooks. Ele nunca altera o ambiente da emissão, que é sempre o `tpamb` da empresa.
 - Login: depois de 5 senhas erradas, a conta fica bloqueada por 15 minutos.
-- Limites: 10 chaves ativas e 10 webhooks por ambiente.
+- Limites: 10 chaves ativas por conta e 10 webhooks por ambiente.
 
 ## 3. Escopo dos dados
 
 `App\Auth\AuthContext` guarda quem fez a requisição. Quando ela vem de uma conta (sessão ou chave), os Models filtram sozinhos:
 
 - `CompanyModel`: só empresas com `conta_id` da conta. A criação grava o `conta_id`.
-- `EmissoesModel`: `conta_id` e `ambiente` na listagem; `conta_id` na busca por chave.
+- `EmissoesModel`: `conta_id` sempre; `ambiente` só no painel (seletor de ambiente). Com chave de API, os dois ambientes.
 - `EmissoesEventosModel`: só eventos de emissões da conta.
 
 O CNPJ é único na plataforma: uma empresa não pode ser cadastrada por duas contas.

@@ -6,7 +6,8 @@ namespace App\Auth;
  * Quem está fazendo a requisição atual.
  *
  * - session: usuário logado no painel (token de sessão);
- * - api_key: integração do cliente (ms_test_ / ms_live_);
+ * - api_key: integração do cliente (ms_key_). Vale para todas as empresas da conta;
+ *            o ambiente da SEFAZ vem do tpamb cadastrado em cada empresa;
  * - admin:   ADMIN_API_TOKEN do .env, sem escopo de conta (uso interno);
  * - public:  sem credencial, permitido apenas com API_AUTH_MODE=optional.
  *
@@ -21,13 +22,14 @@ final class AuthContext
   private static ?array $account = null;
   private static ?array $apiKey = null;
   private static string $via = 'public';
-  private static string $environment = self::SANDBOX;
+  /** Ambiente escolhido no painel (X-Environment). null: sem filtro de ambiente (chave de API). */
+  private static ?string $environment = self::SANDBOX;
 
-  public static function set(string $via, ?array $account, string $environment, ?array $apiKey = null): void
+  public static function set(string $via, ?array $account, ?string $environment, ?array $apiKey = null): void
   {
     self::$via = $via;
     self::$account = $account;
-    self::$environment = $environment === self::PRODUCTION ? self::PRODUCTION : self::SANDBOX;
+    self::$environment = $environment === null ? null : ($environment === self::PRODUCTION ? self::PRODUCTION : self::SANDBOX);
     self::$apiKey = $apiKey;
   }
 
@@ -56,7 +58,17 @@ final class AuthContext
     return self::$apiKey;
   }
 
+  /** Ambiente exibido no painel (chaves de API não escolhem ambiente: o padrão é homologação). */
   public static function environment(): string
+  {
+    return self::$environment ?? self::SANDBOX;
+  }
+
+  /**
+   * Ambiente que filtra as consultas de emissões: o do seletor do painel, ou null
+   * com chave de API, que enxerga as emissões de todas as empresas da conta.
+   */
+  public static function environmentFilter(): ?string
   {
     return self::$environment;
   }
@@ -65,19 +77,6 @@ final class AuthContext
   public static function isScoped(): bool
   {
     return self::accountId() !== null;
-  }
-
-  /**
-   * Com chave de API, o prefixo define o ambiente da SEFAZ (tpAmb),
-   * independentemente do ambiente padrão cadastrado na empresa.
-   */
-  public static function tpambOverride(): ?int
-  {
-    if (self::$via !== 'api_key') {
-      return null;
-    }
-
-    return self::$environment === self::PRODUCTION ? 1 : 2;
   }
 
   public static function environmentFromTpamb($tpamb): string

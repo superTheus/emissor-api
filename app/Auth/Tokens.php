@@ -4,10 +4,11 @@ namespace App\Auth;
 
 final class Tokens
 {
-  public const KEY_PREFIXES = [
-    AuthContext::SANDBOX => 'ms_test_',
-    AuthContext::PRODUCTION => 'ms_live_',
-  ];
+  /** Prefixo das chaves de API. A chave é da conta: o ambiente vem do cadastro da empresa. */
+  public const KEY_PREFIX = 'ms_key_';
+
+  /** Prefixos das chaves geradas quando a chave escolhia o ambiente. Continuam válidas. */
+  private const LEGACY_KEY_PREFIXES = ['ms_test_', 'ms_live_'];
 
   private const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
 
@@ -29,22 +30,17 @@ final class Tokens
 
   public static function isApiKey(string $token): bool
   {
-    return self::environmentOfKey($token) !== null;
-  }
-
-  public static function environmentOfKey(string $token): ?string
-  {
-    foreach (self::KEY_PREFIXES as $environment => $prefix) {
+    foreach ([self::KEY_PREFIX, ...self::LEGACY_KEY_PREFIXES] as $prefix) {
       if (str_starts_with($token, $prefix)) {
-        return $environment;
+        return true;
       }
     }
 
-    return null;
+    return false;
   }
 
-  public static function newApiKey(string $environment): string
+  public static function newApiKey(): string
   {
-    return self::KEY_PREFIXES[$environment] . self::random(40);
+    return self::KEY_PREFIX . self::random(40);
   }
 }

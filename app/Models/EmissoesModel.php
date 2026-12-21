@@ -107,10 +107,17 @@ class EmissoesModel extends Connection
       return [];
     }
 
-    return [
+    $conditions = [
       ['sql' => 'conta_id = :__conta_id', 'params' => [':__conta_id' => AuthContext::accountId()]],
-      ['sql' => 'ambiente = :__ambiente', 'params' => [':__ambiente' => AuthContext::environment()]],
     ];
+
+    // O painel filtra pelo ambiente do seletor; a chave de API enxerga os dois.
+    $environment = AuthContext::environmentFilter();
+    if ($environment !== null) {
+      $conditions[] = ['sql' => 'ambiente = :__ambiente', 'params' => [':__ambiente' => $environment]];
+    }
+
+    return $conditions;
   }
 
   public function create()

@@ -72,7 +72,8 @@ final class Authenticator
       }
 
       $account = (new AccountModel())->findById((int) $key['conta_id']);
-      AuthContext::set('api_key', $account, $key['ambiente'], $key);
+      // A chave vale para a conta inteira; o ambiente da emissão vem da empresa.
+      AuthContext::set('api_key', $account, null, $key);
       return;
     }
 

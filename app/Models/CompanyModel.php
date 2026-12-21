@@ -1042,7 +1042,7 @@ class CompanyModel extends Connection
    */
   public function getTpamb()
   {
-    return AuthContext::tpambOverride() ?? $this->tpamb;
+    return $this->tpamb;
   }
 
   /**

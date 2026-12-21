@@ -2,6 +2,8 @@
 
 require dirname(__DIR__) . '/vendor/autoload.php';
 
+use App\Auth\AuthContext;
+use App\Auth\Tokens;
 use App\Controllers\CompanyController;
 use App\Controllers\CupomFiscalController;
 use App\Controllers\EmissoesEventosController;
@@ -10,7 +12,9 @@ use App\Controllers\FiscalController;
 use App\Controllers\Fiscal\NotaServicoController;
 use App\Controllers\UtilsController;
 use App\Http\HttpException;
+use App\Models\CompanyModel;
 use App\Models\Concerns\FindsByFilters;
+use App\Models\EmissoesModel;
 use App\Services\Fiscal\FiscalMath;
 use App\Services\Fiscal\PendingEmissionResolver;
 use App\Services\Fiscal\FiscalSequence;
@@ -1209,6 +1213,44 @@ $test('validação da NFC-e: pagamento insuficiente, documento do cliente e cont
     $assertTrue($hasTag($run($nfcePayload(['modoEmissao' => 9])), 'justificativa_contingencia'));
     $assertTrue($hasTag($run($nfcePayload(['modoEmissao' => 6])), 'modoEmissao'));
     $assertTrue($hasTag($run($nfcePayload(['produtos' => [['total' => 50]]])), 'produtos[0].total'));
+});
+
+$test('chave de API é global: o ambiente vem do cadastro da empresa', static function () use ($assertSame, $assertTrue): void {
+    $key = Tokens::newApiKey();
+    $assertTrue(str_starts_with($key, 'ms_key_') && strlen($key) === 47, 'formato da chave nova');
+    $assertTrue(Tokens::isApiKey($key));
+    // Chaves antigas continuam valendo; token de sessão (hex) não é chave de API.
+    $assertTrue(Tokens::isApiKey('ms_test_' . str_repeat('a', 40)));
+    $assertTrue(Tokens::isApiKey('ms_live_' . str_repeat('a', 40)));
+    $assertSame(false, Tokens::isApiKey(bin2hex(random_bytes(32))));
+
+    $tpamb = new ReflectionProperty(CompanyModel::class, 'tpamb');
+    $tpamb->setAccessible(true);
+    $company = (new ReflectionClass(CompanyModel::class))->newInstanceWithoutConstructor();
+    $scope = new ReflectionMethod(EmissoesModel::class, 'scopeConditions');
+    $scope->setAccessible(true);
+    $emissions = (new ReflectionClass(EmissoesModel::class))->newInstanceWithoutConstructor();
+    $conditions = static fn(): array => array_column($scope->invoke($emissions), 'sql');
+
+    try {
+        // Chave de API: a mesma chave emite em produção ou homologação conforme a empresa.
+        foreach ([1, 2] as $value) {
+            AuthContext::set('api_key', ['id' => 7], null, ['id' => 1]);
+            $tpamb->setValue($company, $value);
+            $assertSame($value, $company->getTpamb());
+        }
+        $assertSame(null, AuthContext::environmentFilter());
+        $assertSame(['conta_id = :__conta_id'], $conditions(), 'chave de API consulta os dois ambientes');
+
+        // Painel: o seletor de ambiente filtra as emissões, mas não muda o tpamb da empresa.
+        AuthContext::set('session', ['id' => 7], AuthContext::PRODUCTION);
+        $tpamb->setValue($company, 2);
+        $assertSame(2, $company->getTpamb());
+        $assertSame(['conta_id = :__conta_id', 'ambiente = :__ambiente'], $conditions());
+        $assertSame(AuthContext::PRODUCTION, AuthContext::environmentFilter());
+    } finally {
+        AuthContext::reset();
+    }
 });
 
 $failures = 0;

@@ -6,36 +6,36 @@ use App\Auth\Tokens;
 
 final class ApiKeyModel
 {
-  public const MAX_ACTIVE_PER_ENVIRONMENT = 10;
+  /** Chaves ativas por conta. A chave vale para todas as empresas, em qualquer ambiente. */
+  public const MAX_ACTIVE = 10;
 
-  public function list(int $accountId, string $environment): array
+  public function list(int $accountId): array
   {
     return Db::all(
-      'SELECT * FROM api_chaves WHERE conta_id = ? AND ambiente = ? ORDER BY created_at DESC, id DESC',
-      [$accountId, $environment]
+      'SELECT * FROM api_chaves WHERE conta_id = ? ORDER BY created_at DESC, id DESC',
+      [$accountId]
     );
   }
 
-  public function countActive(int $accountId, string $environment): int
+  public function countActive(int $accountId): int
   {
     return (int) Db::one(
       'SELECT COUNT(*) AS total FROM api_chaves
-        WHERE conta_id = ? AND ambiente = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)',
-      [$accountId, $environment, Db::now()]
+        WHERE conta_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)',
+      [$accountId, Db::now()]
     )['total'];
   }
 
   /** @return array{0: array, 1: string} registro e chave completa */
-  public function create(int $accountId, string $environment, string $name, ?string $expiresAt): array
+  public function create(int $accountId, string $name, ?string $expiresAt): array
   {
-    $secret = Tokens::newApiKey($environment);
+    $secret = Tokens::newApiKey();
     $id = Db::insert(
-      'INSERT INTO api_chaves (conta_id, ambiente, nome, prefixo, ultimos4, hash, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO api_chaves (conta_id, nome, prefixo, ultimos4, hash, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
       [
         $accountId,
-        $environment,
         $name,
-        Tokens::KEY_PREFIXES[$environment],
+        Tokens::KEY_PREFIX,
         substr($secret, -4),
         Tokens::hash($secret),
         $expiresAt,
@@ -80,7 +80,6 @@ final class ApiKeyModel
     return [
       'id' => (int) $key['id'],
       'name' => $key['nome'],
-      'env' => $key['ambiente'],
       'prefix' => $key['prefixo'],
       'last4' => $key['ultimos4'],
       'created_at' => AccountModel::iso($key['created_at']),

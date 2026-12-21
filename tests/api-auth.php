@@ -12,7 +12,9 @@ $cases = [
     ['GET', '/api-keys', null, 401],
     ['GET', '/webhooks', null, 401],
     ['GET', '/panel/emissions', null, 401],
-    // Chave de API não abre rotas do painel (só sessão).
+    // Chave de API (nova ou antiga) não abre rotas do painel (só sessão).
+    ['GET', '/api-keys', 'Bearer ms_key_' . str_repeat('k', 40), 401],
+    ['GET', '/panel/emissions', 'Bearer ms_key_' . str_repeat('k', 40), 401],
     ['GET', '/webhooks', 'Bearer ms_test_' . str_repeat('a', 40), 401],
     ['GET', '/account', 'Bearer ms_live_' . str_repeat('b', 40), 401],
     ['GET', '/account/billing', null, 401],

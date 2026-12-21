@@ -1319,4 +1319,4 @@ Verificados por HTTP local, sem credenciais: estados (27), unidades (24) e orige
 
 ## Contas, chaves de API e webhooks — 04/12/2026
 
-O acesso público acima foi substituído. Agora há contas de clientes, chaves de API (`ms_test_`/`ms_live_`), escopo dos dados por conta e webhooks. Com `API_AUTH_MODE=optional`, quem chama sem credencial continua funcionando. Detalhes, rotas novas e migração em [`CONTAS-CHAVES-WEBHOOKS.md`](CONTAS-CHAVES-WEBHOOKS.md).
+O acesso público acima foi substituído. Agora há contas de clientes, chaves de API (`ms_key_`, uma chave para todas as empresas da conta; o ambiente vem do `tpamb` de cada empresa), escopo dos dados por conta e webhooks. Com `API_AUTH_MODE=optional`, quem chama sem credencial continua funcionando. Detalhes, rotas novas e migração em [`CONTAS-CHAVES-WEBHOOKS.md`](CONTAS-CHAVES-WEBHOOKS.md).
