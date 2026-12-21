@@ -12,7 +12,8 @@ use App\Models\CompanyModel;
 
 final class FiscalController
 {
-  private BaseFiscalController $handler;
+  private array $data;
+  private int $crt;
 
   public function __construct($data = null)
   {
@@ -24,34 +25,46 @@ final class FiscalController
       throw new HttpException('CNPJ não informado.', 422);
     }
 
-    $this->handler = $this->handlerFor($data);
+    $this->data = $data;
+    $this->crt = $this->resolveCrtByCnpj($data['cnpj']);
+    $this->handlerClass();
   }
 
   public function createNfe(bool $preview = false)
   {
-    return $this->handler->createNfe($preview);
+    return $this->handlerFor($this->data)->createNfe($preview);
   }
 
+  /**
+   * Eventos (cancelamento e carta de correção) não carregam dados de emissão:
+   * o handler é criado sem dados para não passar pela validação de emissão, e
+   * o próprio evento valida seus campos e carrega a empresa pelo CNPJ.
+   */
   public function cancelNfe(array $data)
   {
-    return $this->handler->cancelNfe($data);
+    return $this->handlerFor(null)->cancelNfe($data);
   }
 
   public function gerarCC(array $data)
   {
-    return $this->handler->gerarCC($data);
+    return $this->handlerFor(null)->gerarCC($data);
   }
 
-  private function handlerFor(array $data): BaseFiscalController
+  private function handlerFor(?array $data): BaseFiscalController
   {
-    $crt = $this->resolveCrtByCnpj($data['cnpj']);
+    $class = $this->handlerClass();
+    return new $class($data);
+  }
 
-    return match ($crt) {
-      1 => new CRT1Controller($data),
-      2 => new CRT2Controller($data),
-      3 => new CRT3Controller($data),
-      4 => new CRT4Controller($data),
-      default => throw new HttpException('CRT inválido ou não suportado.', 422, ['crt' => $crt]),
+  /** @return class-string<BaseFiscalController> */
+  private function handlerClass(): string
+  {
+    return match ($this->crt) {
+      1 => CRT1Controller::class,
+      2 => CRT2Controller::class,
+      3 => CRT3Controller::class,
+      4 => CRT4Controller::class,
+      default => throw new HttpException('CRT inválido ou não suportado.', 422, ['crt' => $this->crt]),
     };
   }
 
